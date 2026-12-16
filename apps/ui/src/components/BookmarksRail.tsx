@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from "react";
+import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import type { PdfOutlineItem, PdfOutlineState, PdfOutlineTarget } from "@raiopdf/engine-api";
 import {
   ArrowDownIcon,
@@ -28,6 +28,13 @@ export interface BookmarksRailProps {
 
 type BookmarkPath = readonly number[];
 
+/**
+ * Commits a new item list. `revealId` names the bookmark (by its id in
+ * `items`) whose row should be scrolled into view inside the bookmark list
+ * once the change lands: a new bookmark, or one that moved.
+ */
+type CommitItems = (items: readonly PdfOutlineItem[], revealId?: string) => void;
+
 export function BookmarksRail({
   outline,
   outlineStatus,
@@ -41,21 +48,52 @@ export function BookmarksRail({
 }: BookmarksRailProps) {
   const [busy, setBusy] = useState(false);
   const canEdit = Boolean(outline) && pageCount > 0 && !disabled && !busy;
+  // The bookmark list is its own scroll container, so a long outline scrolls
+  // here and never moves the document view or the page indicator.
+  const listRef = useRef<HTMLDivElement>(null);
+  // Position (e.g. "3.0") of the row to reveal after the pending edit lands.
+  // A position, not an id: the engine re-reads the outline after every write
+  // and hands back fresh ids, but the order is preserved.
+  const pendingRevealRef = useRef<string | null>(null);
 
-  async function commit(next: PdfOutlineState) {
+  // Once an edit lands, bring the new or moved row into view by scrolling the
+  // list itself. Never scrollIntoView: that would also scroll every ancestor.
+  useLayoutEffect(() => {
+    const revealPath = pendingRevealRef.current;
+    const list = listRef.current;
+    // One reveal per committed edit: clear it even when the row is hidden
+    // (inside a collapsed parent) so it can't fire on some later change.
+    pendingRevealRef.current = null;
+    if (!revealPath || !list) {
+      return;
+    }
+
+    const row = findBookmarkRow(list, revealPath);
+    if (row) {
+      scrollRowIntoList(list, row);
+    }
+  }, [outline]);
+
+  async function commit(next: PdfOutlineState, revealId?: string) {
     if (!canEdit) {
       return;
     }
 
+    const revealPath = revealId === undefined ? null : pathOfItem(next.items, revealId);
+    pendingRevealRef.current = revealPath ? pathKey(revealPath) : null;
     setBusy(true);
+    let committed = false;
     try {
-      await onChange(next);
+      committed = await onChange(next);
     } finally {
+      if (!committed) {
+        pendingRevealRef.current = null;
+      }
       setBusy(false);
     }
   }
 
-  function commitItems(items: readonly PdfOutlineItem[]) {
+  function commitItems(items: readonly PdfOutlineItem[], revealId?: string) {
     if (!outline) {
       return;
     }
@@ -64,7 +102,7 @@ export function BookmarksRail({
       ...outline,
       items,
       revision: nextOutlineRevision(),
-    });
+    }, revealId);
   }
 
   function addRootBookmark() {
@@ -72,10 +110,8 @@ export function BookmarksRail({
       return;
     }
 
-    commitItems([
-      ...outline.items,
-      createPageBookmark(currentPage, "Bookmark"),
-    ]);
+    const bookmark = createPageBookmark(currentPage, "Bookmark");
+    commitItems([...outline.items, bookmark], bookmark.id);
   }
 
   function toggleOpenMode(next: boolean) {
@@ -132,25 +168,27 @@ export function BookmarksRail({
         </div>
       ) : null}
 
-      {outline.items.length === 0 ? (
-        <p className="bookmarks-rail__empty">No bookmarks</p>
-      ) : (
-        <ol className="bookmarks-rail__tree">
-          {outline.items.map((item, index) => (
-            <BookmarkNode
-              key={item.id}
-              item={item}
-              path={[index]}
-              depth={0}
-              outline={outline}
-              canEdit={canEdit}
-              currentPage={currentPage}
-              onNavigate={onNavigate}
-              onCommitItems={commitItems}
-            />
-          ))}
-        </ol>
-      )}
+      <div ref={listRef} className="bookmarks-rail__list">
+        {outline.items.length === 0 ? (
+          <p className="bookmarks-rail__empty">No bookmarks</p>
+        ) : (
+          <ol className="bookmarks-rail__tree">
+            {outline.items.map((item, index) => (
+              <BookmarkNode
+                key={item.id}
+                item={item}
+                path={[index]}
+                depth={0}
+                outline={outline}
+                canEdit={canEdit}
+                currentPage={currentPage}
+                onNavigate={onNavigate}
+                onCommitItems={commitItems}
+              />
+            ))}
+          </ol>
+        )}
+      </div>
     </section>
   );
 }
@@ -172,7 +210,7 @@ function BookmarkNode({
   canEdit: boolean;
   currentPage: number;
   onNavigate: (pageIndex: number) => void;
-  onCommitItems: (items: readonly PdfOutlineItem[]) => void;
+  onCommitItems: CommitItems;
 }) {
   const [expanded, setExpanded] = useState(item.expanded !== false);
   const children = item.children ?? [];
@@ -204,10 +242,11 @@ function BookmarkNode({
       return;
     }
 
+    const bookmark = createPageBookmark(currentPage, "Bookmark");
     onCommitItems(updateItemAtPath(outline.items, path, (current) => withChildren(current, [
       ...(current.children ?? []),
-      createPageBookmark(currentPage, "Bookmark"),
-    ])));
+      bookmark,
+    ])), bookmark.id);
     setExpanded(true);
   }
 
@@ -244,7 +283,7 @@ function BookmarkNode({
       }
       next.splice(targetIndex, 0, removed);
       return next;
-    }));
+    }), item.id);
   }
 
   function indent() {
@@ -255,7 +294,7 @@ function BookmarkNode({
     const removed = removeItemAtPath(outline.items, path);
     const previousSiblingPath = [...parentPath, index - 1];
     onCommitItems(updateItemAtPath(removed.items, previousSiblingPath, (previous) =>
-      withChildren(previous, [...(previous.children ?? []), removed.item])));
+      withChildren(previous, [...(previous.children ?? []), removed.item])), item.id);
   }
 
   function outdent() {
@@ -270,13 +309,14 @@ function BookmarkNode({
       ...currentSiblings.slice(0, parentIndex + 1),
       removed.item,
       ...currentSiblings.slice(parentIndex + 1),
-    ]));
+    ]), item.id);
   }
 
   return (
     <li className="bookmarks-rail__node">
       <div
         className="bookmarks-rail__row"
+        data-bookmark-path={pathKey(path)}
         style={{ "--bookmark-depth": depth } as CSSProperties}
         data-view-only={pageTarget ? undefined : "true"}
       >
@@ -361,6 +401,47 @@ function BookmarkNode({
       ) : null}
     </li>
   );
+}
+
+function pathKey(path: BookmarkPath): string {
+  return path.join(".");
+}
+
+function pathOfItem(items: readonly PdfOutlineItem[], id: string): BookmarkPath | null {
+  for (const [index, item] of items.entries()) {
+    if (item.id === id) {
+      return [index];
+    }
+
+    const childPath = pathOfItem(item.children ?? [], id);
+    if (childPath) {
+      return [index, ...childPath];
+    }
+  }
+
+  return null;
+}
+
+function findBookmarkRow(list: HTMLElement, key: string): HTMLElement | null {
+  const rows = Array.from(list.querySelectorAll<HTMLElement>("[data-bookmark-path]"));
+  return rows.find((row) => row.dataset.bookmarkPath === key) ?? null;
+}
+
+/**
+ * Scrolls `list` (and only `list`) by the smallest amount that shows `row`.
+ * A row taller than the list is aligned to the list's top edge.
+ */
+export function scrollRowIntoList(list: HTMLElement, row: HTMLElement): void {
+  const listBox = list.getBoundingClientRect();
+  const rowBox = row.getBoundingClientRect();
+  const above = listBox.top - rowBox.top;
+  const below = rowBox.bottom - listBox.bottom;
+
+  if (above > 0) {
+    list.scrollTop -= above;
+  } else if (below > 0) {
+    list.scrollTop += Math.min(below, -above);
+  }
 }
 
 function createPageBookmark(currentPage: number, title: string): PdfOutlineItem {

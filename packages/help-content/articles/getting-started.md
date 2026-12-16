@@ -38,8 +38,10 @@ unusual ways, and a repair pass usually fixes them.
 - **Select** is your normal reading mode — the plain pointer. When you're done
   with any tool, click it again or press **Esc** to return to Select.
 
-Scroll inside the bookmark list to browse a long outline. The document stays
-on its current page while the list moves, including at the list's ends.
+Scroll inside the bookmark list to browse a long outline. The document, the
+page number in the toolbar, and the bookmark buttons above the list all stay
+where they are while the list moves, including at the list's ends. When you add
+a bookmark, the list scrolls to show it.
 
 ## Printing
 

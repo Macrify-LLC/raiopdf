@@ -4,6 +4,7 @@
   min-height: 0;
   display: grid;
   grid-template-rows: 36px minmax(0, 1fr);
+  overflow: hidden;
   border-right: 1px solid var(--border);
   background: var(--chrome);
 }
@@ -101,8 +102,22 @@
   text-orientation: mixed;
 }
 
+/*
+ * Size the active view (thumbnails or bookmarks) with flex rather than a
+ * percentage height: `height: 100%` inside nested grid items doesn't resolve
+ * the same way in every webview, and when it falls back to `auto` the view
+ * grows to its content and the whole window scrolls instead of the list.
+ */
 .document-nav-panel__body {
   min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+:where(.document-nav-panel__body > *) {
+  flex: 1 1 auto;
   min-height: 0;
 }
 
@@ -110,4 +125,5 @@
   width: 100%;
   height: 100%;
   border-right: none;
+  overscroll-behavior-y: contain;
 }

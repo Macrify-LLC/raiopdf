@@ -1,16 +1,32 @@
+/*
+ * The rail is a fixed-height column: the toolbar and any warning stay put and
+ * only .bookmarks-rail__list scrolls. The rail itself never grows past the
+ * navigation panel, so a long outline can't push the app taller than the
+ * window and scroll the document view or the page indicator away.
+ */
 .bookmarks-rail {
+  flex: 1 1 auto;
   height: 100%;
   min-height: 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-3) var(--space-2);
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
+  padding: var(--space-3) var(--space-2) 0;
+  overflow: hidden;
   background: var(--chrome);
 }
 
+.bookmarks-rail__list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  padding-bottom: var(--space-3);
+}
+
 .bookmarks-rail__toolbar {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -29,6 +45,7 @@
 }
 
 .bookmarks-rail__status {
+  flex: none;
   margin: 0;
   padding: 6px var(--space-2);
   display: flex;

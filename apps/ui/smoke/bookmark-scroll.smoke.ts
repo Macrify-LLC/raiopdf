@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { createPdfOutlinePageItem, writePdfOutlineInPlace } from "@raiopdf/engine-pdf-lib";
 import { PDFDocument } from "pdf-lib";
 
@@ -8,14 +8,19 @@ test("bookmark wheel scrolling stays inside navigation across document and panel
   await openPdf(page, "long-bookmarks.pdf", await createLongBookmarkedPdf());
   await page.getByRole("tab", { name: "Bookmarks", exact: true }).click();
 
+  // The list inside the rail owns scrolling; the rail (toolbar + list) is
+  // bounded by the navigation panel and never scrolls itself.
   const rail = page.locator(".bookmarks-rail");
+  const list = page.locator(".bookmarks-rail__list");
   await expect(rail.getByText("Chapter 1", { exact: true })).toBeVisible();
   await expect(rail.locator(".bookmarks-rail__children")).toHaveCount(1);
-  await expect.poll(async () => rail.evaluate((element) => element.scrollHeight > element.clientHeight))
+  await expect.poll(async () => list.evaluate((element) => element.scrollHeight > element.clientHeight))
     .toBe(true);
+  expect(await rail.evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(true);
+  await expectInside(rail, page.locator(".document-nav-panel"));
 
   // Expand/collapse changes the outline's content height without changing its
-  // scroll owner. The real wheel below must still move the bookmark rail.
+  // scroll owner. The real wheel below must still move the bookmark list.
   await rail.getByRole("button", { name: "Collapse bookmark" }).first().click();
   await expect(rail.locator(".bookmarks-rail__children")).toHaveCount(0);
   await rail.getByRole("button", { name: "Expand bookmark" }).first().click();
@@ -25,15 +30,15 @@ test("bookmark wheel scrolling stays inside navigation across document and panel
   await expect(viewer).toBeVisible();
   let stationary = await capturePageState(page);
   await wheelRail(page, 480);
-  await expect.poll(() => rail.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
   await expectStationaryChromeAndViewer(page, stationary);
 
   // Use physical wheel input at each edge and verify that the gesture does not
   // escape into the document root or the continuously scrolling PDF viewer.
   await wheelRail(page, 20_000);
-  await expect.poll(() => rail.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-  await expect.poll(() => rail.evaluate((element) => element.scrollTop + element.clientHeight))
-    .toBeGreaterThanOrEqual(await rail.evaluate((element) => element.scrollHeight));
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(() => list.evaluate((element) => element.scrollTop + element.clientHeight))
+    .toBeGreaterThanOrEqual(await list.evaluate((element) => element.scrollHeight));
   for (let attempt = 0; attempt < 2; attempt += 1) {
     stationary = await capturePageState(page);
     await wheelRail(page, 700);
@@ -41,25 +46,31 @@ test("bookmark wheel scrolling stays inside navigation across document and panel
   }
 
   await wheelRail(page, -20_000);
-  await expect.poll(() => rail.evaluate((element) => element.scrollTop)).toBe(0);
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(0);
   for (let attempt = 0; attempt < 2; attempt += 1) {
     stationary = await capturePageState(page);
     await wheelRail(page, -700);
     await expectStationaryChromeAndViewer(page, stationary);
   }
 
-  // Confirm the rail remains a real scroll container after switching views,
-  // resizing the app, and hiding/reopening navigation.
+  // Confirm the list remains a real scroll container after switching views,
+  // resizing the app, and hiding/reopening navigation. The thumbnail rail
+  // follows the same rule: bounded by the panel, scrolling on its own.
   await page.getByRole("tab", { name: "Pages", exact: true }).click();
+  const thumbnails = page.locator(".document-nav-panel .thumbnail-rail");
+  await expect(thumbnails).toBeVisible();
+  await expect.poll(() => thumbnails.evaluate((element) => element.scrollHeight > element.clientHeight))
+    .toBe(true);
+  await expectInside(thumbnails, page.locator(".document-nav-panel"));
   await page.getByRole("tab", { name: "Bookmarks", exact: true }).click();
-  await expect.poll(() => rail.evaluate((element) => element.scrollHeight > element.clientHeight))
+  await expect.poll(() => list.evaluate((element) => element.scrollHeight > element.clientHeight))
     .toBe(true);
   await page.setViewportSize({ width: 900, height: 610 });
-  await expect.poll(() => rail.evaluate((element) => element.scrollHeight > element.clientHeight))
+  await expect.poll(() => list.evaluate((element) => element.scrollHeight > element.clientHeight))
     .toBe(true);
   stationary = await capturePageState(page);
   await wheelRail(page, 480);
-  await expect.poll(() => rail.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
   await expectStationaryChromeAndViewer(page, stationary);
 
   await page.getByRole("button", { name: "Hide navigation" }).click();
@@ -67,22 +78,41 @@ test("bookmark wheel scrolling stays inside navigation across document and panel
   await expect(rail).toBeVisible();
   stationary = await capturePageState(page);
   await wheelRail(page, 480);
-  await expect.poll(() => rail.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
   await expectStationaryChromeAndViewer(page, stationary);
 
-  // Adding a bookmark keeps the same rail bounded and scrollable.
-  await rail.evaluate((element) => { element.scrollTop = 0; });
+  // Adding a bookmark at the end of a long outline scrolls the list (and only
+  // the list) to the new row. The toolbar, document view, and page indicator
+  // stay where they were.
+  await list.evaluate((element) => { element.scrollTop = 0; });
+  const beforeAdd = await capturePageState(page);
+  const newTitle = `Bookmark ${beforeAdd.currentPage ?? ""}`;
   await rail.getByRole("button", { name: "Add bookmark" }).click();
-  await expect(rail.locator(":scope > .bookmarks-rail__tree > .bookmarks-rail__node"))
+  await expect(list.locator(":scope > .bookmarks-rail__tree > .bookmarks-rail__node"))
     .toHaveCount(101);
   await expect(page.locator(".page-list")).toBeVisible();
   await expect(page.locator('[data-testid="pdf-page-canvas"]').first()).toBeVisible();
-  await expect.poll(() => rail.evaluate((element) => element.scrollHeight > element.clientHeight))
+  await expect.poll(() => list.evaluate((element) => element.scrollHeight > element.clientHeight))
     .toBe(true);
+  const newRow = list.locator(".bookmarks-rail__row", {
+    has: page.getByText(newTitle, { exact: true }),
+  });
+  await expect(newRow).toHaveCount(1);
+  await expect.poll(() => isInside(newRow, list)).toBe(true);
+  expect(await list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  expect(await rail.evaluate((element) => element.scrollTop)).toBe(0);
+  const afterAdd = await capturePageState(page);
+  expect(afterAdd.rootScrollTop).toBe(beforeAdd.rootScrollTop);
+  expect(afterAdd.commandBar).toEqual(beforeAdd.commandBar);
+  expect(afterAdd.navigation).toEqual(beforeAdd.navigation);
+  expect(afterAdd.bookmarkToolbar).toEqual(beforeAdd.bookmarkToolbar);
+  expect(afterAdd.viewer).toEqual(beforeAdd.viewer);
+  expect(afterAdd.currentPage).toBe(beforeAdd.currentPage);
 
+  await list.evaluate((element) => { element.scrollTop = 0; });
   stationary = await capturePageState(page);
   await wheelRail(page, 480);
-  await expect.poll(() => rail.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
   await expectStationaryChromeAndViewer(page, stationary);
 
   // Switch to a different PDF tab, then back to the document with the imported
@@ -97,10 +127,10 @@ test("bookmark wheel scrolling stays inside navigation across document and panel
   await expect(page.locator('[data-testid="pdf-page-canvas"]').first()).toBeVisible();
   await page.getByRole("tab", { name: "Bookmarks", exact: true }).click();
   await expect(rail.getByText("Chapter 1", { exact: true })).toBeVisible();
-  await rail.evaluate((element) => { element.scrollTop = 0; });
+  await list.evaluate((element) => { element.scrollTop = 0; });
   stationary = await capturePageState(page);
   await wheelRail(page, 480);
-  await expect.poll(() => rail.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
   await expectStationaryChromeAndViewer(page, stationary);
 });
 
@@ -111,14 +141,15 @@ test("short empty bookmarks can be added without creating document scrolling", a
   await page.getByRole("tab", { name: "Bookmarks", exact: true }).click();
 
   const rail = page.locator(".bookmarks-rail");
+  const list = page.locator(".bookmarks-rail__list");
   await expect(rail.getByText("No bookmarks", { exact: true })).toBeVisible();
-  await expect(rail).toHaveCSS("overscroll-behavior-y", "contain");
-  await expect.poll(async () => rail.evaluate((element) => element.scrollHeight <= element.clientHeight))
+  await expect(list).toHaveCSS("overscroll-behavior-y", "contain");
+  await expect.poll(async () => list.evaluate((element) => element.scrollHeight <= element.clientHeight))
     .toBe(true);
 
   const beforeWheel = await capturePageState(page);
   await wheelRail(page, 700);
-  await expect.poll(() => rail.evaluate((element) => element.scrollTop)).toBe(0);
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(0);
   await expectStationaryChromeAndViewer(page, beforeWheel);
 
   const before = await capturePageState(page);
@@ -128,6 +159,7 @@ test("short empty bookmarks can be added without creating document scrolling", a
   expect(after.rootScrollTop).toBe(before.rootScrollTop);
   expect(after.commandBar).toEqual(before.commandBar);
   expect(after.navigation).toEqual(before.navigation);
+  expect(after.bookmarkToolbar).toEqual(before.bookmarkToolbar);
   expect(after.viewer).toEqual(before.viewer);
   expect(after.currentPage).toBe(before.currentPage);
 });
@@ -180,15 +212,15 @@ async function createLongBookmarkedPdf(): Promise<Uint8Array> {
 }
 
 async function wheelRail(page: Page, deltaY: number): Promise<void> {
-  const rail = page.locator(".bookmarks-rail");
-  const box = await rail.boundingBox();
-  if (!box) throw new Error("Bookmark rail bounds unavailable.");
+  const list = page.locator(".bookmarks-rail__list");
+  const box = await list.boundingBox();
+  if (!box) throw new Error("Bookmark list bounds unavailable.");
   const x = box.x + Math.min(30, box.width / 2);
   const y = box.y + Math.min(180, box.height / 2);
-  const insideRail = await page.evaluate(([pointX, pointY]) => {
-    return Boolean(document.elementFromPoint(pointX ?? 0, pointY ?? 0)?.closest(".bookmarks-rail"));
+  const insideList = await page.evaluate(([pointX, pointY]) => {
+    return Boolean(document.elementFromPoint(pointX ?? 0, pointY ?? 0)?.closest(".bookmarks-rail__list"));
   }, [x, y]);
-  expect(insideRail, "physical wheel input must land inside the bookmark rail").toBe(true);
+  expect(insideList, "physical wheel input must land inside the bookmark list").toBe(true);
   await page.mouse.move(x, y);
   await page.mouse.wheel(0, deltaY);
   await page.evaluate(async () => {
@@ -202,6 +234,7 @@ async function capturePageState(page: Page): Promise<{
   rootScrollTop: number;
   commandBar: number[];
   navigation: number[];
+  bookmarkToolbar: number[] | null;
   viewer: number[];
   viewerScrollTop: number | null;
   currentPage: string | null;
@@ -213,12 +246,17 @@ async function capturePageState(page: Page): Promise<{
       const box = element.getBoundingClientRect();
       return [box.x, box.y, box.width, box.height];
     };
+    const toolbar = document.querySelector(".bookmarks-rail__toolbar");
+    const toolbarBox = toolbar?.getBoundingClientRect();
     const pageList = document.querySelector(".page-list");
     const currentPage = document.querySelector<HTMLInputElement>('[aria-label="Go to page"]');
     return {
       rootScrollTop: document.scrollingElement?.scrollTop ?? 0,
       commandBar: rect(".command-bar"),
       navigation: rect(".document-nav-panel"),
+      bookmarkToolbar: toolbarBox
+        ? [toolbarBox.x, toolbarBox.y, toolbarBox.width, toolbarBox.height]
+        : null,
       viewer: rect(".canvas-well"),
       viewerScrollTop: pageList instanceof HTMLElement ? pageList.scrollTop : null,
       currentPage: currentPage?.value ?? null,
@@ -231,4 +269,15 @@ async function expectStationaryChromeAndViewer(
   before: Awaited<ReturnType<typeof capturePageState>>,
 ): Promise<void> {
   await expect.poll(() => capturePageState(page)).toEqual(before);
+}
+
+async function isInside(inner: Locator, outer: Locator): Promise<boolean> {
+  const [innerBox, outerBox] = await Promise.all([inner.boundingBox(), outer.boundingBox()]);
+  if (!innerBox || !outerBox) return false;
+  return innerBox.y >= outerBox.y - 1
+    && innerBox.y + innerBox.height <= outerBox.y + outerBox.height + 1;
+}
+
+async function expectInside(inner: Locator, outer: Locator): Promise<void> {
+  await expect.poll(() => isInside(inner, outer)).toBe(true);
 }

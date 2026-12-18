@@ -19,9 +19,9 @@
 .bookmarks-rail__list {
   flex: 1 1 auto;
   min-height: 0;
-  overflow-x: hidden;
+  overflow-x: auto;
   overflow-y: auto;
-  overscroll-behavior-y: contain;
+  overscroll-behavior: contain;
   padding-bottom: var(--space-3);
 }
 
@@ -93,7 +93,12 @@
   column-gap: 3px;
   row-gap: 4px;
   align-items: start;
-  min-width: 0;
+  /*
+   * Each level indents 13px. Deep rows keep room for their controls and title
+   * by growing wider than the list, which then scrolls sideways, instead of
+   * being squeezed to nothing past the panel's edge.
+   */
+  min-width: calc(var(--bookmark-depth) * 13px + 160px);
   padding: 5px 2px 5px calc(var(--bookmark-depth) * 13px);
   border-radius: var(--radius-control);
 }

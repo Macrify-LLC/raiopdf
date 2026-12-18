@@ -157,6 +157,34 @@ describe("scrollRowIntoList", () => {
 
     expect(list.scrollTop).toBe(50);
   });
+
+  it("scrolls right to a deeply nested row's first control", () => {
+    const list = fakeScroller({ top: 100, bottom: 300, left: 0, right: 200 }, 50);
+    const row = fakeRow({ top: 150, bottom: 190, left: 0, right: 420 }, { top: 150, bottom: 174, left: 260, right: 278 });
+
+    scrollRowIntoList(list, row);
+
+    expect(list.scrollTop).toBe(50);
+    expect(list.scrollLeft).toBe(260);
+  });
+
+  it("scrolls back left to a shallow row after the list was scrolled sideways", () => {
+    const list = fakeScroller({ top: 100, bottom: 300, left: 0, right: 200 }, 50, 260);
+    const row = fakeRow({ top: 150, bottom: 190, left: -260, right: 0 }, { top: 150, bottom: 174, left: -247, right: -229 });
+
+    scrollRowIntoList(list, row);
+
+    expect(list.scrollLeft).toBe(13);
+  });
+
+  it("leaves the sideways scroll alone when the row's first control is in view", () => {
+    const list = fakeScroller({ top: 100, bottom: 300, left: 0, right: 200 }, 50, 40);
+    const row = fakeRow({ top: 150, bottom: 190, left: -40, right: 200 }, { top: 150, bottom: 174, left: 25, right: 43 });
+
+    scrollRowIntoList(list, row);
+
+    expect(list.scrollLeft).toBe(40);
+  });
 });
 
 describe("bookmark panel layout CSS", () => {
@@ -170,7 +198,16 @@ describe("bookmark panel layout CSS", () => {
     expect(rail).toMatch(/overflow:\s*hidden/);
     expect(list).toMatch(/min-height:\s*0/);
     expect(list).toMatch(/overflow-y:\s*auto/);
-    expect(list).toMatch(/overscroll-behavior-y:\s*contain/);
+    expect(list).toMatch(/overscroll-behavior:\s*contain/);
+  });
+
+  it("lets deeply nested rows scroll sideways instead of clipping their controls", () => {
+    const list = ruleBody(css("BookmarksRail.css"), ".bookmarks-rail__list");
+    const row = ruleBody(css("BookmarksRail.css"), ".bookmarks-rail__row");
+
+    expect(list).toMatch(/overflow-x:\s*auto/);
+    expect(list).not.toMatch(/overflow-x:\s*hidden/);
+    expect(row).toMatch(/min-width:\s*calc\(var\(--bookmark-depth\)\s*\*\s*13px\s*\+\s*\d+px\)/);
   });
 
   it("bounds the navigation panel body and the app body to the window", () => {
@@ -226,30 +263,40 @@ function fakeRect(element: HTMLElement): DOMRect {
   return rect(0, 0);
 }
 
-function rect(top: number, bottom: number): DOMRect {
+function rect(top: number, bottom: number, left = 0, right = 200): DOMRect {
   return {
-    left: 0,
+    left,
     top,
-    width: 200,
+    width: right - left,
     height: bottom - top,
-    right: 200,
+    right,
     bottom,
-    x: 0,
+    x: left,
     y: top,
     toJSON: () => ({}),
   } as DOMRect;
 }
 
-function fakeBox({ top, bottom }: { top: number; bottom: number }): HTMLElement {
+type Box = { top: number; bottom: number; left?: number; right?: number };
+
+function fakeBox({ top, bottom, left, right }: Box): HTMLElement {
   const element = document.createElement("div");
-  element.getBoundingClientRect = () => rect(top, bottom);
+  element.getBoundingClientRect = () => rect(top, bottom, left, right);
   return element;
 }
 
-function fakeScroller(box: { top: number; bottom: number }, scrollTop: number): HTMLElement {
+function fakeScroller(box: Box, scrollTop: number, scrollLeft = 0): HTMLElement {
   const element = fakeBox(box);
   element.scrollTop = scrollTop;
+  element.scrollLeft = scrollLeft;
   return element;
+}
+
+/** A row whose first control sits at `start`, as a nested row's twisty does. */
+function fakeRow(box: Box, start: Box): HTMLElement {
+  const row = fakeBox(box);
+  row.append(fakeBox(start));
+  return row;
 }
 
 /** The declarations of the first rule whose selector is exactly `selector`. */

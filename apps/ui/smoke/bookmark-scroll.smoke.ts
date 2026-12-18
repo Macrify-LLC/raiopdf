@@ -164,6 +164,40 @@ test("short empty bookmarks can be added without creating document scrolling", a
   expect(after.currentPage).toBe(before.currentPage);
 });
 
+test("deeply nested bookmarks stay reachable by scrolling the list sideways", async ({ page }) => {
+  await page.setViewportSize({ width: 1120, height: 760 });
+  await page.goto("/");
+  await openPdf(page, "deep-bookmarks.pdf", await createDeepBookmarkedPdf(20));
+  await page.getByRole("tab", { name: "Bookmarks", exact: true }).click();
+
+  const list = page.locator(".bookmarks-rail__list");
+  const deepest = list.locator('.bookmarks-rail__row[data-bookmark-path]').last();
+  await expect(deepest.getByText("Level 20", { exact: true })).toBeAttached();
+  await expect.poll(() => list.evaluate((element) => element.scrollWidth > element.clientWidth))
+    .toBe(true);
+
+  // Real horizontal wheel input moves the list, not the page or the viewer.
+  const stationary = await capturePageState(page);
+  const box = await list.boundingBox();
+  if (!box) throw new Error("Bookmark list bounds unavailable.");
+  await page.mouse.move(box.x + box.width / 2, box.y + Math.min(60, box.height / 2));
+  await page.mouse.wheel(4_000, 0);
+  await expect.poll(() => list.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+  await expectStationaryChromeAndViewer(page, stationary);
+
+  // The deepest row's controls and title now sit inside the list and work.
+  for (const control of [
+    deepest.locator(".bookmarks-rail__twisty"),
+    deepest.locator(".bookmarks-rail__title"),
+  ]) {
+    await expect.poll(() => isInsideHorizontally(control, list)).toBe(true);
+  }
+  expect((await deepest.locator(".bookmarks-rail__title-text").boundingBox())?.width ?? 0)
+    .toBeGreaterThan(40);
+  await deepest.locator(".bookmarks-rail__title").click();
+  await expect(page.getByLabel("Go to page")).toHaveValue("8");
+});
+
 async function openPdf(page: Page, name: string, bytes: Uint8Array): Promise<void> {
   await page.getByLabel("Open PDF file").setInputFiles({
     name,
@@ -208,6 +242,28 @@ async function createLongBookmarkedPdf(): Promise<Uint8Array> {
     })),
   ];
   writePdfOutlineInPlace(pdf, { items, openMode: "default", revision: "bookmark-scroll-smoke" });
+  return pdf.save();
+}
+
+/** One bookmark per level, each nested in the one before, all expanded. */
+async function createDeepBookmarkedPdf(depth: number): Promise<Uint8Array> {
+  const pdf = await PDFDocument.create();
+  for (let index = 0; index < 12; index += 1) {
+    pdf.addPage([420, 540]);
+  }
+
+  let item: ReturnType<typeof createPdfOutlinePageItem> | undefined;
+  for (let level = depth; level >= 1; level -= 1) {
+    item = createPdfOutlinePageItem({
+      id: `level-${level}`,
+      title: `Level ${level}`,
+      pageIndex: (level - 1) % 12,
+      expanded: true,
+      ...(item ? { children: [item] } : {}),
+    });
+  }
+  if (!item) throw new Error("Depth must be at least 1.");
+  writePdfOutlineInPlace(pdf, { items: [item], openMode: "default", revision: "bookmark-depth-smoke" });
   return pdf.save();
 }
 
@@ -280,4 +336,11 @@ async function isInside(inner: Locator, outer: Locator): Promise<boolean> {
 
 async function expectInside(inner: Locator, outer: Locator): Promise<void> {
   await expect.poll(() => isInside(inner, outer)).toBe(true);
+}
+
+async function isInsideHorizontally(inner: Locator, outer: Locator): Promise<boolean> {
+  const [innerBox, outerBox] = await Promise.all([inner.boundingBox(), outer.boundingBox()]);
+  if (!innerBox || !outerBox) return false;
+  return innerBox.x >= outerBox.x - 1
+    && innerBox.x + innerBox.width <= outerBox.x + outerBox.width + 1;
 }

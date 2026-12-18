@@ -442,6 +442,16 @@ export function scrollRowIntoList(list: HTMLElement, row: HTMLElement): void {
   } else if (below > 0) {
     list.scrollTop += Math.min(below, -above);
   }
+
+  // A deeply nested row starts past its indent, so bring its first control
+  // into view sideways as well.
+  const start = (row.firstElementChild as HTMLElement | null) ?? row;
+  const startBox = start.getBoundingClientRect();
+  const before = listBox.left - startBox.left;
+
+  if (before > 0 || startBox.right > listBox.right) {
+    list.scrollLeft -= before;
+  }
 }
 
 function createPageBookmark(currentPage: number, title: string): PdfOutlineItem {

@@ -14,16 +14,16 @@
     "lint": "eslint ."
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.30.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@raiopdf/batch-cleanup": "workspace:*",
     "@raiopdf/engine-api": "workspace:*",
-    "@raiopdf/filing-packet": "workspace:*",
     "@raiopdf/engine-local": "workspace:*",
     "@raiopdf/engine-sidecar": "workspace:*",
+    "@raiopdf/filing-packet": "workspace:*",
     "@raiopdf/production-set": "workspace:*",
     "@raiopdf/rules": "workspace:*",
     "pdfjs-dist": "^6.5.438",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "pdf-lib": "^1.17.1"

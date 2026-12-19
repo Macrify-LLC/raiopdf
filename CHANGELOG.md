@@ -29,6 +29,12 @@ fades as download volume accrues.
 
 ### Fixed
 
+- **The bookmark list scrolls on its own.** With a long outline, or while adding
+  bookmarks, scrolling the list could scroll the whole window instead, carrying
+  the toolbar and its page number out of view. Now only the list moves: the
+  document, the page number, and the Add bookmark button stay put, and a new
+  bookmark scrolls into view inside the list. The page thumbnails follow the
+  same rule.
 - **"Open Raio to AI" no longer leaves RaioPDF's engine running after your AI
   client closes.** When Claude Desktop, ChatGPT, or another client quit or
   restarted, the connector never noticed, so it — and the engine it had started,

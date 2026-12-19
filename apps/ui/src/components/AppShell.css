@@ -1,5 +1,14 @@
+/*
+ * The shell is exactly one window tall and never scrolls as a page: each
+ * panel (bookmarks, thumbnails, tools, the document view) scrolls inside its
+ * own container. `clip` (with `hidden` as the fallback) also blocks
+ * programmatic scrolling, so a scrollIntoView deep inside a panel can't shift
+ * the toolbar or status bar off screen.
+ */
 .app-shell {
   height: 100vh;
+  overflow: hidden;
+  overflow: clip;
   display: grid;
   grid-template-rows: 3px 42px 42px auto minmax(0, 1fr) 30px;
   background: var(--panel);
@@ -57,6 +66,13 @@
 .app-shell__body {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
+  /* An explicit zero-minimum row: the implicit `auto` row would let a
+     panel's content height stretch the body past the window. */
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+
+:where(.app-shell__body > *) {
   min-height: 0;
 }
 

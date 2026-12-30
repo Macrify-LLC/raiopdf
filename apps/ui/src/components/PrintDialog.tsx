@@ -169,8 +169,11 @@ export function PrintDialog({
   const activeCapabilityRequest = useRef(capabilityRequest);
 
   const platform = runtimePlatform();
-  const supportsPaperOptions = platform === "macos" || platform === "windows";
-  const supportsSemanticOptions = platform === "macos";
+  const supportsPaperOptions =
+    platform === "macos" || platform === "windows" || platform === "linux";
+  // macOS and Linux both print through CUPS, which takes sides and orientation
+  // as job options.
+  const supportsSemanticOptions = platform === "macos" || platform === "linux";
 
   const selectPrinter = useCallback((printer: string) => {
     selectedPrinter.current = printer;
@@ -251,7 +254,9 @@ export function PrintDialog({
           setUnavailableReason(
             !status.platformSupported
               ? "Native printing isn't available on this platform yet."
-              : "Printing isn't available right now — your RaioPDF installation may be incomplete; reinstalling should fix it. You can still print a page range instead.",
+              : runtimePlatform() === "linux"
+                ? "Printing needs the CUPS printing system. Install your Linux distribution's CUPS client package (cups-client on Debian and Ubuntu), then try again. You can still print a page range instead."
+                : "Printing isn't available right now — your RaioPDF installation may be incomplete; reinstalling should fix it. You can still print a page range instead.",
           );
           setPhase("unavailable");
           return;

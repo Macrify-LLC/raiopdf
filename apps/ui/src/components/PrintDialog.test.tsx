@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   listPrinters: vi.fn(),
   printStatus: vi.fn(),
   printerCapabilities: vi.fn(),
-  platform: "windows" as "windows" | "macos",
+  platform: "windows" as "windows" | "macos" | "linux",
 }));
 
 vi.mock("../lib/printPipeline", async (importOriginal) => {
@@ -219,6 +219,46 @@ describe("PrintDialog printer capabilities", () => {
       options: { media: "DMPAPER:9", paperSource: "DMBIN:1" },
     }));
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("offers CUPS paper, source, sides and orientation on Linux", async () => {
+    mocks.platform = "linux";
+    await mountDialog();
+    await settleRequest(0, capabilities(
+      [{ value: "Letter", label: "US Letter" }, { value: "A4", label: "A4" }],
+      [{ value: "Tray2", label: "Tray 2" }],
+    ));
+    expect(optionValues("print-dialog-paper")).toEqual(["", "Letter", "A4"]);
+    expect(optionValues("print-dialog-paper-source")).toEqual(["", "Tray2"]);
+
+    await changeSelect("print-dialog-paper", "A4");
+    await changeSelect("print-dialog-paper-source", "Tray2");
+    await changeSelect("print-dialog-duplex", "two-sided-long-edge");
+    await changeSelect("print-dialog-orientation", "landscape");
+    await submitForm();
+
+    expect(onStartPrint).toHaveBeenCalledWith(expect.objectContaining({
+      printer: "Printer A",
+      options: {
+        media: "A4",
+        paperSource: "Tray2",
+        sides: "two-sided-long-edge",
+        orientation: "landscape",
+      },
+    }));
+  });
+
+  it("explains a missing CUPS client on Linux instead of suggesting a reinstall", async () => {
+    mocks.platform = "linux";
+    mocks.printStatus.mockResolvedValue({
+      platformSupported: true,
+      ghostscript: false,
+      available: false,
+    });
+    await mountDialog();
+
+    expect(container?.textContent).toContain("cups-client");
+    expect(container?.textContent).not.toContain("reinstalling");
   });
 
   it("clears old choices and permits printer defaults for a newly selected printer while loading", async () => {

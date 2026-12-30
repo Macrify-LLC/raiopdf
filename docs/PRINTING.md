@@ -14,6 +14,15 @@ advertised `PageSize` and `InputSlot` tokens, with existing `sides` and
 order, and copies/collation follow queue semantics. Sides and orientation do not
 depend on paper discovery.
 
+On Linux, printing uses the same CUPS path as macOS. The printer list comes
+from `lpstat`, paper sizes and sources come from the queue's `PageSize` and
+`InputSlot` entries in `lpoptions -p <printer> -l`, and jobs go through `lp`
+with the same sides and orientation options. RaioPDF does not bundle CUPS: it
+needs the distribution's CUPS client tools (`lp`, `lpstat`, `lpoptions` and
+`cancel`, from the `cups-client` package on Debian and Ubuntu) on `PATH`. When
+they are missing, the print dialog says so and printing a page range remains
+available.
+
 On Windows, jobs with default options retain the existing Ghostscript
 `mswinpr2` path and divide-and-queue `printto` fallback. An explicit paper size
 or source uses a job-local, driver-normalized DEVMODE and GDI document. It

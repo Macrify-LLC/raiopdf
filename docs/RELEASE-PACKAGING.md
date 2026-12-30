@@ -99,9 +99,10 @@ outside their platform stage.
 ## Package boundary and size gate
 
 `scripts/validate-package-boundary.mjs` recursively checks a payload or release
-stage. It rejects foreign-platform path markers, Linux ELF files, Windows PE
-files in a Mac package, Mach-O files in a Windows package, and Intel or universal
-Mach-O files in the Apple Silicon package. Non-x64 Windows executables are rejected except
+stage. It rejects foreign-platform path markers, Linux ELF files in a Windows or Mac
+package, Windows PE files in a Mac package, Mach-O files in a Windows package,
+Intel or universal Mach-O files in the Apple Silicon package, and anything but
+x86_64 ELF binaries in the Linux package. Non-x64 Windows executables are rejected except
 for the exact Microsoft x64-runtime and NSIS x64-installer bootstrap contracts;
 symlinks are rejected so staging cannot escape its platform root.
 

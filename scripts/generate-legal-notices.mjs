@@ -24,7 +24,16 @@ const payloadDir = resolve(
 const legalDir = join(payloadDir, "legal");
 const checkOnly = args.check;
 const isMacPlatform = platform.payloadId === "macos-arm64";
-const SUPPORTED_LEGAL_PLATFORMS = new Set(["windows-x64", "macos-arm64"]);
+const isLinuxPlatform = platform.payloadId === "linux-x64";
+// macOS and Linux both build Ghostscript/Tesseract/qpdf from pinned source and
+// share the Unix payload layout; Windows ships prebuilt upstream binaries.
+const isSourceBuilt = isMacPlatform || isLinuxPlatform;
+const nativeOs = isLinuxPlatform ? "Linux" : "macOS";
+const nativeArch = isLinuxPlatform ? "x86_64" : "arm64";
+const SUPPORTED_LEGAL_PLATFORMS = new Set(["windows-x64", "macos-arm64", "linux-x64"]);
+// Installer/assemble-linux-x64.sh applies GHOSTSCRIPT_OPENJPEG_PATCH_1
+// and _2 from the pins file to Ghostscript's OpenJPEG copy.
+const GHOSTSCRIPT_LINUX_PATCH_NUMBERS = [1, 2];
 
 const pins = parsePins(pinsPath);
 assertSupportedProvenance();
@@ -141,7 +150,7 @@ function assertSupportedProvenance() {
   ];
   // Windows ships prebuilt binaries for Python/Tesseract/qpdf; macOS builds
   // them (and their static image-IO dependencies) from pinned source instead.
-  const platformRequired = isMacPlatform
+  const platformRequired = isSourceBuilt
     ? [
         "PYTHON_STANDALONE_VERSION",
         "PYTHON_STANDALONE_URL",
@@ -162,6 +171,16 @@ function assertSupportedProvenance() {
         "LIBJPEG_TURBO_VERSION",
         "LIBJPEG_TURBO_SOURCE_URL",
         "LIBJPEG_TURBO_SOURCE_SHA256",
+        // Linux also links its own static zlib (macOS uses the SDK's libz).
+        ...(isLinuxPlatform ? ["ZLIB_VERSION", "ZLIB_SOURCE_URL", "ZLIB_SOURCE_SHA256"] : []),
+        // The Linux build applies these OpenJPEG patches to Ghostscript.
+        ...(isLinuxPlatform
+          ? GHOSTSCRIPT_LINUX_PATCH_NUMBERS.flatMap((number) => [
+              `GHOSTSCRIPT_OPENJPEG_PATCH_${number}`,
+              `GHOSTSCRIPT_OPENJPEG_PATCH_${number}_URL`,
+              `GHOSTSCRIPT_OPENJPEG_PATCH_${number}_SHA256`,
+            ])
+          : []),
       ]
     : [
         "PYTHON_EMBED_VERSION",
@@ -290,10 +309,11 @@ function buildComponentManifest() {
     component("Tauri", cargoVersion("tauri"), "Apache-2.0 OR MIT", "https://tauri.app/", {
       role: "desktop application shell",
     }),
-    // macOS builds its native OCR toolchain (Ghostscript/Tesseract/qpdf) from
-    // source instead of shipping prebuilt binaries, which pulls in these
-    // statically-linked source dependencies. Windows has no equivalent.
-    ...(isMacPlatform ? macSourceBuiltImageDependencies() : []),
+    // macOS and Linux build their native OCR toolchain (Ghostscript/Tesseract/
+    // qpdf) from source instead of shipping prebuilt binaries, which pulls in
+    // these statically-linked source dependencies. Windows has no equivalent.
+    ...(isSourceBuilt ? macSourceBuiltImageDependencies() : []),
+    ...(isLinuxPlatform ? linuxStaticRuntimeDependencies() : []),
   ];
 
   return {
@@ -337,7 +357,30 @@ function component(name, version, license, homepage, extra = {}) {
 // source-built toolchain per installer/PINS.macos-arm64.env.
 
 function ghostscriptComponent() {
-  if (isMacPlatform) {
+  // The Linux build swaps three library folders and patches OpenJPEG
+  // in the Ghostscript archive (installer/assemble-linux-x64.sh), so the Linux
+  // entry says so. macOS and Windows below are unchanged.
+  if (isLinuxPlatform) {
+    return component("Ghostscript", pins.GHOSTSCRIPT_VERSION, "AGPL-3.0-only", "https://www.ghostscript.com/", {
+      role: "OCR/PDF interpreter",
+      payloadPaths: ["ocr/gs/bin/gs"],
+      source: {
+        url: pins.GHOSTSCRIPT_SOURCE_URL,
+        sha256: pins.GHOSTSCRIPT_SOURCE_SHA256,
+      },
+      replacedBundledLibraries: ghostscriptLinuxReplacedLibraries(),
+      patches: ghostscriptLinuxPatches(),
+      modificationStatus:
+        "Built from the pinned upstream AGPL-3.0 source archive on the build host. RaioPDF's build " +
+        `configuration (configure flags) produces a self-contained ${nativeArch} binary. Before the build, the ` +
+        "zlib, libpng and tiff folders in the archive are replaced with the pinned " +
+        `zlib ${pins.ZLIB_VERSION}, libpng ${pins.LIBPNG_VERSION} and libtiff ${pins.LIBTIFF_VERSION} source archives, and ` +
+        `${countWord(ghostscriptLinuxPatches().length).toLowerCase()} upstream OpenJPEG commits are applied as patches to the archive's openjpeg folder ` +
+        "(installer/ghostscript-patches/). One compiler flag is added so libtiff's C99 code compiles. " +
+        "No other functional modifications are made to the Ghostscript source.",
+    });
+  }
+  if (isSourceBuilt) {
     return component("Ghostscript", pins.GHOSTSCRIPT_VERSION, "AGPL-3.0-only", "https://www.ghostscript.com/", {
       role: "OCR/PDF interpreter",
       payloadPaths: ["ocr/gs/bin/gs"],
@@ -347,7 +390,7 @@ function ghostscriptComponent() {
       },
       modificationStatus:
         "Built from the pinned upstream AGPL-3.0 source archive on the build host. RaioPDF's build " +
-        "configuration (configure flags) produces a self-contained arm64 binary; RaioPDF makes no " +
+        `configuration (configure flags) produces a self-contained ${nativeArch} binary; RaioPDF makes no ` +
         "functional modifications to the Ghostscript source.",
     });
   }
@@ -367,8 +410,57 @@ function ghostscriptComponent() {
   });
 }
 
+// What installer/assemble-linux-x64.sh changes in the Ghostscript
+// source archive before it compiles, read from the pins file.
+function ghostscriptLinuxReplacedLibraries() {
+  return [
+    { name: "zlib", folder: "zlib", version: pins.ZLIB_VERSION, url: pins.ZLIB_SOURCE_URL, sha256: pins.ZLIB_SOURCE_SHA256 },
+    { name: "libpng", folder: "libpng", version: pins.LIBPNG_VERSION, url: pins.LIBPNG_SOURCE_URL, sha256: pins.LIBPNG_SOURCE_SHA256 },
+    { name: "libtiff", folder: "tiff", version: pins.LIBTIFF_VERSION, url: pins.LIBTIFF_SOURCE_URL, sha256: pins.LIBTIFF_SOURCE_SHA256 },
+  ];
+}
+
+function countWord(count) {
+  return ["Zero", "One", "Two", "Three", "Four"][count] ?? String(count);
+}
+
+function ghostscriptLinuxPatches() {
+  return GHOSTSCRIPT_LINUX_PATCH_NUMBERS.map((number) => ({
+    file: `installer/ghostscript-patches/${pins[`GHOSTSCRIPT_OPENJPEG_PATCH_${number}`]}`,
+    appliesTo: "openjpeg folder of the Ghostscript source archive",
+    url: pins[`GHOSTSCRIPT_OPENJPEG_PATCH_${number}_URL`],
+    sha256: pins[`GHOSTSCRIPT_OPENJPEG_PATCH_${number}_SHA256`],
+  }));
+}
+
+// The same facts as plain text, for the three Ghostscript notices.
+function ghostscriptLinuxBuildNote({ code = false } = {}) {
+  const sum = (value) => (code ? `\`${value}\`` : value);
+  const libraries = ghostscriptLinuxReplacedLibraries()
+    .map((entry) => `   - ${entry.name} ${entry.version} (folder ${entry.folder}/): ${entry.url}\n     SHA256: ${sum(entry.sha256)}`)
+    .join("\n");
+  const patches = ghostscriptLinuxPatches()
+    .map((entry) => `   - ${entry.file}\n     Upstream commit: ${entry.url}\n     SHA256: ${sum(entry.sha256)}`)
+    .join("\n");
+  return `The Linux build changes two things in that archive before it compiles:
+
+1. The zlib, libpng and tiff folders are replaced with these pinned source
+   archives, so Ghostscript is compiled with the same library releases as
+   Tesseract and qpdf:
+${libraries}
+2. ${countWord(ghostscriptLinuxPatches().length)} upstream OpenJPEG commits are applied as patches to the archive's
+   openjpeg folder. The patch files are in the source tree this payload was
+   built from:
+${patches}
+
+One compiler flag is added for the libtiff files so their C99 code compiles.
+Ghostscript's own FreeType, jbig2dec, Little CMS (lcms2mt) and IJG JPEG
+copies are compiled as they come in the archive. No other functional
+modifications are made to the Ghostscript source.`;
+}
+
 function nodeComponent() {
-  const payloadPaths = isMacPlatform
+  const payloadPaths = isSourceBuilt
     ? ["mcp/node/bin/node", "mcp/node/LICENSE"]
     : ["mcp/node/node.exe", "mcp/node/LICENSE"];
   return component("Node.js runtime", pins.NODE_RUNTIME_VERSION, "MIT", "https://nodejs.org/", {
@@ -379,7 +471,7 @@ function nodeComponent() {
 }
 
 function pythonComponent() {
-  if (isMacPlatform) {
+  if (isSourceBuilt) {
     return component(
       "Python (python-build-standalone)",
       pins.PYTHON_STANDALONE_VERSION,
@@ -400,7 +492,7 @@ function pythonComponent() {
 }
 
 function ocrmypdfComponent() {
-  const payloadPaths = isMacPlatform
+  const payloadPaths = isSourceBuilt
     ? ["ocr/ocrmypdf", "ocr/THIRD-PARTY-PYTHON.md"]
     : ["ocr/ocrmypdf.cmd", "ocr/THIRD-PARTY-PYTHON.md"];
   return component("OCRmyPDF", pins.OCRMYPDF_VERSION, "MPL-2.0", "https://ocrmypdf.readthedocs.io/", {
@@ -410,14 +502,14 @@ function ocrmypdfComponent() {
 }
 
 function tesseractComponent() {
-  if (isMacPlatform) {
+  if (isSourceBuilt) {
     return component("Tesseract OCR", pins.TESSERACT_VERSION, "Apache-2.0", "https://github.com/tesseract-ocr/tesseract", {
       role: "OCR engine",
       payloadPaths: ["ocr/tesseract/bin/tesseract"],
       source: { url: pins.TESSERACT_SOURCE_URL, sha256: pins.TESSERACT_SOURCE_SHA256 },
       modificationStatus:
         "Built from the pinned upstream source archive on the build host, statically linked against " +
-        "Leptonica, libpng, libtiff, and libjpeg-turbo; no functional source modifications.",
+        `Leptonica, libpng, libtiff, ${isLinuxPlatform ? "libjpeg-turbo, and zlib" : "and libjpeg-turbo"}; no functional source modifications.`,
     });
   }
   return component("Tesseract OCR", pins.TESSERACT_VERSION, "Apache-2.0", "https://github.com/tesseract-ocr/tesseract", {
@@ -428,7 +520,7 @@ function tesseractComponent() {
 }
 
 function tessdataComponent() {
-  const payloadPaths = isMacPlatform
+  const payloadPaths = isSourceBuilt
     ? ["ocr/tesseract/share/tessdata/eng.traineddata"]
     : ["ocr/tesseract/tessdata/eng.traineddata"];
   return component("tessdata_fast English traineddata", pins.TESSDATA_FAST_VERSION, "Apache-2.0", "https://github.com/tesseract-ocr/tessdata_fast", {
@@ -439,7 +531,7 @@ function tessdataComponent() {
 }
 
 function qpdfComponent() {
-  if (isMacPlatform) {
+  if (isSourceBuilt) {
     return component("qpdf", pins.QPDF_VERSION, "Apache-2.0", "https://github.com/qpdf/qpdf", {
       role: "PDF repair/linearization helper",
       payloadPaths: ["ocr/qpdf/bin/qpdf"],
@@ -457,7 +549,12 @@ function qpdfComponent() {
 }
 
 function canvasComponent() {
-  const payloadPaths = isMacPlatform
+  const payloadPaths = isLinuxPlatform
+    ? [
+        "mcp/node_modules/@napi-rs/canvas/package.json",
+        "mcp/node_modules/@napi-rs/canvas-linux-x64-gnu/package.json",
+      ]
+    : isMacPlatform
     ? [
         "mcp/node_modules/@napi-rs/canvas/package.json",
         "mcp/node_modules/@napi-rs/canvas-darwin-arm64/package.json",
@@ -498,12 +595,14 @@ function macSourceBuiltImageDependencies() {
       modificationStatus: "Built from the pinned upstream source archive on the build host; no functional source modifications.",
     }),
     component("libpng", pins.LIBPNG_VERSION, "libpng-2.0", "http://www.libpng.org/pub/png/libpng.html", {
-      role: "PNG image support for Leptonica (statically linked)",
+      // On Linux Ghostscript is compiled with this source too.
+      role: `PNG image support for Leptonica${isLinuxPlatform ? " and Ghostscript" : ""} (statically linked)`,
       source: { url: pins.LIBPNG_SOURCE_URL, sha256: pins.LIBPNG_SOURCE_SHA256 },
       modificationStatus: "Built from the pinned upstream source archive on the build host; no functional source modifications.",
     }),
     component("libtiff", pins.LIBTIFF_VERSION, "libtiff", "https://libtiff.gitlab.io/libtiff/", {
-      role: "TIFF image support for Leptonica (statically linked)",
+      // On Linux Ghostscript is compiled with this source too.
+      role: `TIFF image support for Leptonica${isLinuxPlatform ? " and Ghostscript" : ""} (statically linked)`,
       source: { url: pins.LIBTIFF_SOURCE_URL, sha256: pins.LIBTIFF_SOURCE_SHA256 },
       modificationStatus: "Built from the pinned upstream source archive on the build host; no functional source modifications.",
     }),
@@ -512,6 +611,32 @@ function macSourceBuiltImageDependencies() {
       source: { url: pins.LIBJPEG_TURBO_SOURCE_URL, sha256: pins.LIBJPEG_TURBO_SOURCE_SHA256 },
       modificationStatus: "Built from the pinned upstream source archive on the build host; no functional source modifications.",
     }),
+  ];
+}
+
+// Linux-only statically linked runtime pieces. zlib: Linux distributions do
+// not guarantee libz.so, so the Linux payload links its own pinned static zlib
+// (zlib 1.3.1 LICENSE: the zlib license, SPDX "Zlib"). GCC runtime: Tesseract
+// and qpdf link libstdc++ and libgcc statically so they do not depend on the
+// build host's newer C++ runtime; those libraries are GPL-3.0-or-later with the
+// GCC Runtime Library Exception 3.1, which covers this use.
+function linuxStaticRuntimeDependencies() {
+  return [
+    component("zlib", pins.ZLIB_VERSION, "Zlib", "https://zlib.net/", {
+      // Ghostscript is compiled with this source too.
+      role: "Compression for libpng, Leptonica, Tesseract, qpdf, and Ghostscript (statically linked)",
+      source: { url: pins.ZLIB_SOURCE_URL, sha256: pins.ZLIB_SOURCE_SHA256 },
+      modificationStatus: "Built from the pinned upstream source archive on the build host; no functional source modifications.",
+    }),
+    component(
+      "GCC runtime libraries (libstdc++, libgcc)",
+      "build host toolchain",
+      "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html",
+      {
+        role: "C++ runtime for Tesseract and qpdf (statically linked under the GCC Runtime Library Exception)",
+      },
+    ),
   ];
 }
 
@@ -538,7 +663,7 @@ Bundled Components
 ------------------
 
 ${rows}
-${isMacPlatform ? `${macImageLibraryAttribution()}\n` : ""}
+${isSourceBuilt ? `${macImageLibraryAttribution()}\n` : ""}
 Bundled npm Dependency Inventory
 --------------------------------
 
@@ -582,12 +707,27 @@ Statically Linked Image Libraries
 ---------------------------------
 
 This software is based in part on the work of the Independent JPEG Group.
+${
+    isLinuxPlatform
+      ? `
+The Linux Tesseract and qpdf binaries statically link their image-format
+dependencies (Leptonica, libpng, libtiff, zlib, and libjpeg-turbo's
+IJG-licensed libjpeg API library, including its zlib-licensed x86 SIMD
+portions) and the GCC C++ runtime; none ships as a standalone payload file.
+Each library's license identifier, pinned source URL, and SHA256 are recorded
+in COMPONENT-MANIFEST.json.
 
+The Linux Ghostscript binary is compiled with the same pinned zlib, libpng
+and libtiff sources in place of the copies in its source archive, and with
+the archive's own FreeType, OpenJPEG, jbig2dec, Little CMS (lcms2mt) and IJG
+JPEG copies. See Ghostscript Source below.`
+      : `
 The macOS Tesseract and qpdf binaries statically link their image-format
 dependencies (Leptonica, libpng, libtiff, and libjpeg-turbo's IJG-licensed
 libjpeg API library, including its zlib-licensed Arm NEON SIMD portions);
 none ships as a standalone payload file. Each library's license identifier,
-pinned source URL, and SHA256 are recorded in COMPONENT-MANIFEST.json.`;
+pinned source URL, and SHA256 are recorded in COMPONENT-MANIFEST.json.`
+  }`;
 }
 
 function sourceCorrespondence(manifest) {
@@ -609,7 +749,7 @@ ${ghostscriptSourceCorrespondenceNote()}
 ## Other Bundled Runtime Components
 
 Pinned URLs and checksums for JRE, Node.js, Python, Tesseract, tessdata_fast,
-Ghostscript, and qpdf${isMacPlatform ? " (plus the source-built Leptonica/libpng/libtiff/libjpeg-turbo dependencies)" : ", and 7-Zip helper"}
+Ghostscript, and qpdf${isLinuxPlatform ? " (plus the source-built Leptonica/libpng/libtiff/libjpeg-turbo/zlib dependencies)" : isMacPlatform ? " (plus the source-built Leptonica/libpng/libtiff/libjpeg-turbo dependencies)" : ", and 7-Zip helper"}
 downloads live in \`${relative(REPO_ROOT, pinsPath).replaceAll("\\", "/")}\`.
 The release payload manifest hashes every file copied under the bundled
 \`payload/\` resource directory.
@@ -637,11 +777,24 @@ ${ghostscriptSourceOfferNote()}
 // duplicating the branch at every call site.
 
 function ghostscriptProvenanceNote() {
-  if (isMacPlatform) {
+  // Linux says what the build changes in the archive.
+  if (isLinuxPlatform) {
     return `RaioPDF treats the bundled Ghostscript component as AGPL-3.0-only.
 Ghostscript is built from the pinned upstream AGPL-3.0 source archive on the
-build host; RaioPDF ships no prebuilt Ghostscript binary for macOS. RaioPDF's
-build configuration (configure flags) produces a self-contained arm64 binary
+build host; RaioPDF ships no prebuilt Ghostscript binary for ${nativeOs}. RaioPDF's
+build configuration (configure flags) produces a self-contained ${nativeArch} binary.
+
+Pinned Ghostscript source:
+${pins.GHOSTSCRIPT_SOURCE_URL}
+SHA256: ${pins.GHOSTSCRIPT_SOURCE_SHA256}
+
+${ghostscriptLinuxBuildNote()}`;
+  }
+  if (isSourceBuilt) {
+    return `RaioPDF treats the bundled Ghostscript component as AGPL-3.0-only.
+Ghostscript is built from the pinned upstream AGPL-3.0 source archive on the
+build host; RaioPDF ships no prebuilt Ghostscript binary for ${nativeOs}. RaioPDF's
+build configuration (configure flags) produces a self-contained ${nativeArch} binary
 with no functional source modifications.
 
 Pinned Ghostscript source:
@@ -662,15 +815,28 @@ SHA256: ${pins.GHOSTSCRIPT_SOURCE_SHA256}`;
 }
 
 function ghostscriptSourceCorrespondenceNote() {
-  if (isMacPlatform) {
+  // Linux says what the build changes in the archive.
+  if (isLinuxPlatform) {
     return `RaioPDF builds Ghostscript from the pinned upstream AGPL-3.0 source archive
-on the build host; no prebuilt Ghostscript binary ships for macOS:
+on the build host; no prebuilt Ghostscript binary ships for ${nativeOs}:
 
 - ${pins.GHOSTSCRIPT_SOURCE_URL}
 - SHA256: \`${pins.GHOSTSCRIPT_SOURCE_SHA256}\`
 
 RaioPDF's build configuration (configure flags) produces a self-contained
-arm64 \`gs\` binary that links only system libraries. RaioPDF makes no
+${nativeArch} \`gs\` binary that links only system libraries.
+
+${ghostscriptLinuxBuildNote({ code: true })}`;
+  }
+  if (isSourceBuilt) {
+    return `RaioPDF builds Ghostscript from the pinned upstream AGPL-3.0 source archive
+on the build host; no prebuilt Ghostscript binary ships for ${nativeOs}:
+
+- ${pins.GHOSTSCRIPT_SOURCE_URL}
+- SHA256: \`${pins.GHOSTSCRIPT_SOURCE_SHA256}\`
+
+RaioPDF's build configuration (configure flags) produces a self-contained
+${nativeArch} \`gs\` binary that links only system libraries. RaioPDF makes no
 functional modifications to the Ghostscript source.`;
   }
   return `The bundled Ghostscript Windows x64 binary is taken from:
@@ -689,8 +855,9 @@ those files are byte-identical when both are present.`;
 }
 
 function ghostscriptSourceOfferNote() {
-  if (isMacPlatform) {
-    return `RaioPDF bundles Ghostscript ${pins.GHOSTSCRIPT_VERSION}, built for macOS arm64
+  // Linux says what the build changes in the archive.
+  if (isLinuxPlatform) {
+    return `RaioPDF bundles Ghostscript ${pins.GHOSTSCRIPT_VERSION}, built for ${nativeOs} ${nativeArch}
 from the pinned upstream AGPL-3.0 source archive on the build host.
 
 Source archive:
@@ -703,7 +870,25 @@ SHA256SUMS.txt. The archive can also be downloaded from the pinned upstream URL
 above.
 
 RaioPDF's build configuration (configure flags) produces a self-contained
-arm64 binary; RaioPDF makes no functional modifications to the Ghostscript
+${nativeArch} binary.
+
+${ghostscriptLinuxBuildNote()}`;
+  }
+  if (isSourceBuilt) {
+    return `RaioPDF bundles Ghostscript ${pins.GHOSTSCRIPT_VERSION}, built for ${nativeOs} ${nativeArch}
+from the pinned upstream AGPL-3.0 source archive on the build host.
+
+Source archive:
+${pins.GHOSTSCRIPT_SOURCE_URL}
+SHA256: ${pins.GHOSTSCRIPT_SOURCE_SHA256}
+
+The RaioPDF release process attaches this source archive to release artifacts
+as ghostscript-${pins.GHOSTSCRIPT_VERSION}-source.tar.xz and records it in
+SHA256SUMS.txt. The archive can also be downloaded from the pinned upstream URL
+above.
+
+RaioPDF's build configuration (configure flags) produces a self-contained
+${nativeArch} binary; RaioPDF makes no functional modifications to the Ghostscript
 source.`;
   }
   return `RaioPDF bundles Ghostscript ${pins.GHOSTSCRIPT_VERSION} for Windows x64 under
@@ -794,6 +979,25 @@ function checkLegalPayload() {
       }
       if (ghostscript.source?.sha256 !== pins.GHOSTSCRIPT_SOURCE_SHA256) {
         errors.push("Ghostscript source SHA256 in manifest does not match the selected pins file");
+      }
+      // The Linux notices must name the swapped libraries and the
+      // OpenJPEG patches exactly as the pins file has them.
+      if (isLinuxPlatform) {
+        if (JSON.stringify(ghostscript.replacedBundledLibraries) !== JSON.stringify(ghostscriptLinuxReplacedLibraries())) {
+          errors.push("Ghostscript replacedBundledLibraries in manifest does not match the selected pins file");
+        }
+        if (JSON.stringify(ghostscript.patches) !== JSON.stringify(ghostscriptLinuxPatches())) {
+          errors.push("Ghostscript patches in manifest do not match the selected pins file");
+        }
+        for (const file of ["THIRD-PARTY-NOTICES.txt", "RELEASE-SOURCE-CORRESPONDENCE.md", "source-offers/GHOSTSCRIPT-SOURCE-OFFER.txt"]) {
+          const absolute = join(legalDir, file);
+          const text = existsSync(absolute) ? readFileSync(absolute, "utf8") : "";
+          for (const entry of [...ghostscriptLinuxReplacedLibraries(), ...ghostscriptLinuxPatches()]) {
+            if (!text.includes(entry.url) || !text.includes(entry.sha256)) {
+              errors.push(`legal/${file} does not name ${entry.url} with its SHA256`);
+            }
+          }
+        }
       }
     }
     const npmDependencyNames = new Set(
@@ -991,7 +1195,7 @@ function cargoVersion(crateName) {
 function pythonDistributions() {
   // Windows' embeddable package uses a flat Lib/site-packages; macOS's
   // python-build-standalone layout is versioned (lib/python<X.Y>/site-packages).
-  const sitePackages = isMacPlatform
+  const sitePackages = isSourceBuilt
     ? join(payloadDir, "ocr", "python", "lib", `python${pins.PYTHON_VERSION}`, "site-packages")
     : join(payloadDir, "ocr", "python", "Lib", "site-packages");
   if (!existsSync(sitePackages)) {

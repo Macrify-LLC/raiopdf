@@ -221,3 +221,118 @@ test("macOS legal payload check passes against a matching fake payload", (contex
   );
   assert.equal(checkResult.status, 0, checkResult.stderr);
 });
+
+test("Linux legal payload records the source-built pins and platform", (context) => {
+  const payloadDir = mkdtempSync(path.join(os.tmpdir(), "raiopdf-legal-linux-"));
+  context.after(() => rmSync(payloadDir, { recursive: true, force: true }));
+
+  const result = runGenerator(payloadDir, "linux-x64", "PINS.linux-x64.env");
+  assert.equal(result.status, 0, result.stderr);
+
+  const manifest = JSON.parse(
+    readFileSync(path.join(payloadDir, "legal", "COMPONENT-MANIFEST.json"), "utf8"),
+  );
+  assert.equal(manifest.provenancePins, "installer/PINS.linux-x64.env");
+  assert.deepEqual(
+    manifest.platforms.map(({ id, status, enginePlatform }) => ({ id, status, enginePlatform })),
+    [{ id: "linux-x64", status: "shipping", enginePlatform: "linux-x64" }],
+  );
+
+  const ghostscript = manifest.components.find((entry) => entry.name === "Ghostscript");
+  assert.equal(ghostscript.license, "AGPL-3.0-only");
+  assert.equal(ghostscript.binary, undefined);
+  assert.equal(ghostscript.source.url, readPin("PINS.linux-x64.env", "GHOSTSCRIPT_SOURCE_URL"));
+  assert.equal(ghostscript.source.sha256, readPin("PINS.linux-x64.env", "GHOSTSCRIPT_SOURCE_SHA256"));
+  assert.deepEqual(ghostscript.payloadPaths, ["ocr/gs/bin/gs"]);
+  assert.match(ghostscript.modificationStatus, /self-contained x86_64 binary/);
+  assert.doesNotMatch(ghostscript.modificationStatus, /arm64/);
+  // The Linux build swaps three library folders and patches OpenJPEG.
+  assert.doesNotMatch(ghostscript.modificationStatus, /makes no functional modifications/);
+  assert.deepEqual(
+    ghostscript.replacedBundledLibraries.map(({ name, folder, version, sha256 }) => ({ name, folder, version, sha256 })),
+    [
+      ["zlib", "zlib", "ZLIB"],
+      ["libpng", "libpng", "LIBPNG"],
+      ["libtiff", "tiff", "LIBTIFF"],
+    ].map(([name, folder, pin]) => ({
+      name,
+      folder,
+      version: readPin("PINS.linux-x64.env", `${pin}_VERSION`),
+      sha256: readPin("PINS.linux-x64.env", `${pin}_SOURCE_SHA256`),
+    })),
+  );
+  assert.deepEqual(
+    ghostscript.patches.map(({ file, url, sha256 }) => ({ file, url, sha256 })),
+    [1, 2].map((number) => ({
+      file: `installer/ghostscript-patches/${readPin("PINS.linux-x64.env", `GHOSTSCRIPT_OPENJPEG_PATCH_${number}`)}`,
+      url: readPin("PINS.linux-x64.env", `GHOSTSCRIPT_OPENJPEG_PATCH_${number}_URL`),
+      sha256: readPin("PINS.linux-x64.env", `GHOSTSCRIPT_OPENJPEG_PATCH_${number}_SHA256`),
+    })),
+  );
+  for (const patch of ghostscript.patches) {
+    assert.ok(existsSync(path.join(repoRoot, ...patch.file.split("/"))), patch.file);
+  }
+
+  const python = manifest.components.find((entry) => entry.name === "Python (python-build-standalone)");
+  assert.equal(python.binary.url, readPin("PINS.linux-x64.env", "PYTHON_STANDALONE_URL"));
+  assert.match(python.binary.url, /x86_64-unknown-linux-gnu-install_only\.tar\.gz$/);
+
+  const canvas = manifest.components.find((entry) => entry.name === "@napi-rs/canvas");
+  assert.ok(
+    canvas.payloadPaths.includes("mcp/node_modules/@napi-rs/canvas-linux-x64-gnu/package.json"),
+  );
+
+  const zlib = manifest.components.find((entry) => entry.name === "zlib");
+  assert.equal(zlib.license, "Zlib");
+  assert.equal(zlib.source.sha256, readPin("PINS.linux-x64.env", "ZLIB_SOURCE_SHA256"));
+  for (const name of ["Leptonica", "libpng", "libtiff", "libjpeg-turbo"]) {
+    assert.ok(manifest.components.some((entry) => entry.name === name), `expected ${name}`);
+  }
+
+  const files = ["THIRD-PARTY-NOTICES.txt", "RELEASE-SOURCE-CORRESPONDENCE.md", "source-offers/GHOSTSCRIPT-SOURCE-OFFER.txt"];
+  for (const file of files) {
+    const text = readFileSync(path.join(payloadDir, "legal", ...file.split("/")), "utf8");
+    assert.doesNotMatch(text, /gswin64c\.exe|macOS|arm64/, file);
+    // Each Ghostscript notice names the swapped libraries and patches.
+    assert.doesNotMatch(text, /no functional (source )?modifications/, file);
+    for (const pin of [
+      "ZLIB_SOURCE_SHA256",
+      "LIBPNG_SOURCE_SHA256",
+      "LIBTIFF_SOURCE_SHA256",
+      "GHOSTSCRIPT_OPENJPEG_PATCH_1_URL",
+      "GHOSTSCRIPT_OPENJPEG_PATCH_1_SHA256",
+      "GHOSTSCRIPT_OPENJPEG_PATCH_2_URL",
+      "GHOSTSCRIPT_OPENJPEG_PATCH_2_SHA256",
+    ]) {
+      assert.ok(text.includes(readPin("PINS.linux-x64.env", pin)), `${file} lacks ${pin}`);
+    }
+  }
+  const notices = readFileSync(path.join(payloadDir, "legal", "THIRD-PARTY-NOTICES.txt"), "utf8");
+  assert.match(notices, /This software is based in part on the work of the Independent JPEG Group\./);
+
+  const checkResult = spawnSync(
+    process.execPath,
+    [
+      generator,
+      "--platform",
+      "linux-x64",
+      "--pins",
+      path.join(repoRoot, "installer", "PINS.linux-x64.env"),
+      "--payload-dir",
+      payloadDir,
+      "--check",
+    ],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+  assert.equal(checkResult.status, 0, checkResult.stderr);
+});
+
+test("Linux legal generation refuses the macOS pins", (context) => {
+  const payloadDir = mkdtempSync(path.join(os.tmpdir(), "raiopdf-legal-linux-pins-"));
+  context.after(() => rmSync(payloadDir, { recursive: true, force: true }));
+
+  const result = runGenerator(payloadDir, "linux-x64", "PINS.macos-arm64.env");
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /linux-x64 legal provenance is incomplete/);
+  assert.equal(existsSync(path.join(payloadDir, "legal", "COMPONENT-MANIFEST.json")), false);
+});

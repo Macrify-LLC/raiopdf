@@ -80,8 +80,10 @@ in the same PR and say so. Docs-only, marketing-site (`site/`), or tooling-only 
 it. This is enforced by convention during review, not by a required CI check (the canary
 needs the full payload, which is heavier than the standard CI jobs).
 
-**Can't run the canary locally?** The payload engine is desktop-native (Windows or macOS
-arm64), so on Linux there's no local real-engine path. Add the `run-canary` label to your PR
+On Linux x86_64, assemble the payload with `pnpm prepare:shell-bundle:linux-x64` instead (see
+[`docs/LINUX.md`](docs/LINUX.md) for what it needs), then run `pnpm canary` under a UTF-8 locale.
+
+**Can't run the canary locally?** Add the `run-canary` label to your PR
 (or ask a maintainer in a PR comment to add it, or to dispatch the **Canary** workflow on
 your branch), then link the green run in your PR in place of the pasted summary line. The
 label runs the real-engine canary on **both** a Windows and a macOS arm64 runner. Triggers

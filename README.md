@@ -30,7 +30,7 @@
 
 <br>
 
-> **Public alpha — version 0.1.6.** Download the signed alpha for Windows or Apple-Silicon macOS from [GitHub Releases](https://github.com/Macrify-LLC/raiopdf/releases) or from [raio.macrify.me](https://raio.macrify.me), which tracks the latest complete signed release automatically.
+> **Public alpha — version 0.1.6.** Download the signed alpha for Windows or Apple-Silicon macOS from [GitHub Releases](https://github.com/Macrify-LLC/raiopdf/releases) or from [raio.macrify.me](https://raio.macrify.me), which tracks the latest complete signed release automatically. Linux x86_64 packages (`.deb` and AppImage) are unsigned CI builds for testing; see [docs/LINUX.md](docs/LINUX.md).
 
 ## The philosophy
 

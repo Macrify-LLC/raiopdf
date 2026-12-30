@@ -83,6 +83,8 @@ function parsePlatform(argv) {
 function nativeCanvasPackage(nodePlatform) {
   if (nodePlatform === "win32-x64") return "@napi-rs/canvas-win32-x64-msvc";
   if (nodePlatform === "darwin-arm64") return "@napi-rs/canvas-darwin-arm64";
+  // glibc build: the bundled Node runtime (nodejs.org linux-x64) is glibc-linked.
+  if (nodePlatform === "linux-x64") return "@napi-rs/canvas-linux-x64-gnu";
   throw new Error(`Unsupported canvas platform ${nodePlatform}.`);
 }
 

@@ -157,7 +157,7 @@ fn resolve_resource_dir(exe_dir: &Path) -> Result<PathBuf, String> {
 }
 
 fn resource_candidates(exe_dir: &Path) -> Vec<PathBuf> {
-    vec![
+    let mut candidates = vec![
         exe_dir.to_path_buf(),
         exe_dir.join("resources"),
         exe_dir.join("resource"),
@@ -168,7 +168,25 @@ fn resource_candidates(exe_dir: &Path) -> Vec<PathBuf> {
             .parent()
             .map(|parent| parent.join("Resources"))
             .unwrap_or_else(|| exe_dir.join("..").join("Resources")),
-    ]
+    ];
+    if cfg!(target_os = "linux") {
+        candidates.extend(linux_bundle_resource_dirs(exe_dir));
+    }
+    candidates
+}
+
+/// Linux packages (.deb, AppImage) install executables in `usr/bin` and Tauri
+/// resources in `usr/lib/<product>`. Same names as
+/// `engine_sidecar_core::LINUX_BUNDLE_RESOURCE_DIR_NAMES` (kept local so this
+/// launcher stays dependency-free); change both together.
+fn linux_bundle_resource_dirs(exe_dir: &Path) -> Vec<PathBuf> {
+    let Some(prefix) = exe_dir.parent() else {
+        return Vec::new();
+    };
+    ["RaioPDF", "raiopdf", "raio-pdf"]
+        .iter()
+        .map(|name| prefix.join("lib").join(name))
+        .collect()
 }
 
 fn resolve_node(mcp_dir: &Path) -> Option<PathBuf> {
@@ -235,5 +253,20 @@ fn executable(name: &str) -> String {
         format!("{name}.exe")
     } else {
         name.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_package_resource_dirs_follow_usr_lib() {
+        let dirs = linux_bundle_resource_dirs(Path::new("/usr/bin"));
+        assert_eq!(dirs[0], PathBuf::from("/usr/lib/RaioPDF"));
+        assert_eq!(
+            resource_candidates(Path::new("/usr/bin")).contains(&dirs[0]),
+            cfg!(target_os = "linux")
+        );
     }
 }

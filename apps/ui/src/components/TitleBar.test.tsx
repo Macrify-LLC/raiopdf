@@ -109,6 +109,24 @@ describe("TitleBar tab context menu", () => {
     expect(document.querySelector(".title-bar__hint")?.textContent).toContain("Open a PDF");
   });
 
+  it("leaves the menu and window buttons to the native Linux chrome", () => {
+    render({
+      platform: "linux",
+      tabs: [
+        { id: "tab-1", fileName: "alpha.pdf", active: true, canMoveToNewWindow: true },
+      ],
+    });
+
+    expect(document.querySelector(".title-bar--linux")).not.toBeNull();
+    expect(document.querySelector("[role='menubar']")).toBeNull();
+    expect(document.querySelector(".title-bar__window-controls")).toBeNull();
+    expect(document.querySelector(".title-bar__traffic-light-space")).toBeNull();
+    expect(getTab("alpha.pdf")).not.toBeNull();
+
+    contextMenu(getTab("alpha.pdf"));
+    expect(getMenuItem("Move to New Window").disabled).toBe(false);
+  });
+
   it("keeps the Mac empty-document title strip as draggable whitespace", () => {
     render({ platform: "macos", tabs: [] });
 

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name={{name}}
+GenericName=PDF Editor
+Comment=Free, local desktop PDF suite for law firms.
+Exec={{exec}} %F
+Icon={{icon}}
+Terminal=false
+Categories={{categories}}
+MimeType=application/pdf;
+StartupWMClass={{exec}}
+StartupNotify=true

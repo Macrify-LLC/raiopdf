@@ -1,15 +1,15 @@
 import path from "node:path";
 
 /**
- * @typedef {"windows-x64" | "macos-arm64"} PlatformId
+ * @typedef {"windows-x64" | "macos-arm64" | "linux-x64"} PlatformId
  *
  * @typedef {Readonly<{
  *   payloadId: PlatformId,
- *   enginePlatform: "windows-x64" | "darwin-arm64",
- *   rustTarget: "x86_64-pc-windows-msvc" | "aarch64-apple-darwin",
- *   updaterPlatform: "windows-x86_64" | "darwin-aarch64",
+ *   enginePlatform: "windows-x64" | "darwin-arm64" | "linux-x64",
+ *   rustTarget: "x86_64-pc-windows-msvc" | "aarch64-apple-darwin" | "x86_64-unknown-linux-gnu",
+ *   updaterPlatform: "windows-x86_64" | "darwin-aarch64" | "linux-x86_64",
  *   artifactPlatform: PlatformId,
- *   nodePlatform: "win32-x64" | "darwin-arm64",
+ *   nodePlatform: "win32-x64" | "darwin-arm64" | "linux-x64",
  *   assembler: string,
  *   pinsFile: string,
  *   artifact: Readonly<{
@@ -18,6 +18,9 @@ import path from "node:path";
  *     installerPattern: RegExp,
  *     rawInstallerPattern: RegExp,
  *     updaterPattern: RegExp,
+ *     packageSuffix?: string,
+ *     packagePattern?: RegExp,
+ *     rawPackagePattern?: RegExp,
  *   }>,
  *   foreignFileMarkers: readonly RegExp[],
  *   nativeBinaryExceptions: readonly Readonly<{
@@ -33,7 +36,14 @@ import path from "node:path";
  * }>} PlatformDescriptor
  */
 
-export const PLATFORM_IDS = /** @type {const} */ (["windows-x64", "macos-arm64"]);
+export const PLATFORM_IDS = /** @type {const} */ (["windows-x64", "macos-arm64", "linux-x64"]);
+
+/**
+ * Platforms combined into the maintainer-signed release (latest.json and the
+ * release-wide SHA256SUMS.txt). The Linux x64 packages are unsigned CI
+ * artifacts and are not part of that combine.
+ */
+export const SIGNED_RELEASE_PLATFORM_IDS = /** @type {const} */ (["windows-x64", "macos-arm64"]);
 
 const windowsVersion = "[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?";
 
@@ -56,7 +66,7 @@ export const PLATFORMS = Object.freeze({
       updaterPattern: new RegExp(`^RaioPDF-${windowsVersion}-windows-x64-setup\\.exe$`),
     }),
     foreignFileMarkers: Object.freeze([
-      /(?:^|\/)(?:macos-arm64|darwin-arm64)(?:\/|$)/i,
+      /(?:^|\/)(?:macos-arm64|darwin-arm64|linux-x64)(?:\/|$)/i,
       /\.(?:app|dmg|dylib|icns)(?:\/|$)/i,
       /\.app\.tar\.gz$/i,
     ]),
@@ -92,7 +102,7 @@ export const PLATFORMS = Object.freeze({
       updaterPattern: new RegExp(`^RaioPDF-${windowsVersion}-macos-arm64\\.app\\.tar\\.gz$`),
     }),
     foreignFileMarkers: Object.freeze([
-      /(?:^|\/)(?:windows-x64|win32-x64)(?:\/|$)/i,
+      /(?:^|\/)(?:windows-x64|win32-x64|linux-x64)(?:\/|$)/i,
       /\.(?:exe|dll|msi|cmd|bat|ps1|ico)(?:\/|$)/i,
       /\.nsis\.zip$/i,
     ]),
@@ -101,6 +111,43 @@ export const PLATFORMS = Object.freeze({
       payloadOutputDir: "apps/shell/src-tauri/payload/macos-arm64",
       payloadCacheDir: "installer/.payload-cache/macos-arm64",
       releaseStageDir: "release-assets/signed/macos-arm64",
+    }),
+  }),
+  // Linux x86_64. Tauri names its raw bundles
+  // RaioPDF_<version>_amd64.AppImage and RaioPDF_<version>_amd64.deb. The
+  // AppImage is the self-updating artifact (Tauri's Linux updater replaces the
+  // AppImage in place); the .deb is a second, apt-installable package.
+  "linux-x64": Object.freeze({
+    payloadId: "linux-x64",
+    enginePlatform: "linux-x64",
+    rustTarget: "x86_64-unknown-linux-gnu",
+    updaterPlatform: "linux-x86_64",
+    artifactPlatform: "linux-x64",
+    nodePlatform: "linux-x64",
+    assembler: "assemble-linux-x64.sh",
+    pinsFile: "installer/PINS.linux-x64.env",
+    artifact: Object.freeze({
+      installerSuffix: "linux-x64.AppImage",
+      updaterSuffix: "linux-x64.AppImage",
+      installerPattern: new RegExp(`^RaioPDF-${windowsVersion}-linux-x64\\.AppImage$`),
+      rawInstallerPattern: new RegExp(`^RaioPDF_${windowsVersion}_amd64\\.AppImage$`),
+      updaterPattern: new RegExp(`^RaioPDF-${windowsVersion}-linux-x64\\.AppImage$`),
+      packageSuffix: "linux-x64.deb",
+      packagePattern: new RegExp(`^RaioPDF-${windowsVersion}-linux-x64\\.deb$`),
+      rawPackagePattern: new RegExp(`^RaioPDF_${windowsVersion}_amd64\\.deb$`),
+    }),
+    foreignFileMarkers: Object.freeze([
+      /(?:^|\/)(?:windows-x64|win32-x64|macos-arm64|darwin-arm64)(?:\/|$)/i,
+      /\.(?:exe|dll|msi|cmd|bat|ps1|ico)(?:\/|$)/i,
+      /\.(?:app|dmg|dylib|icns)(?:\/|$)/i,
+      /\.nsis\.zip$/i,
+      /\.app\.tar\.gz$/i,
+    ]),
+    nativeBinaryExceptions: Object.freeze([]),
+    paths: Object.freeze({
+      payloadOutputDir: "apps/shell/src-tauri/payload/linux-x64",
+      payloadCacheDir: "installer/.payload-cache/linux-x64",
+      releaseStageDir: "release-assets/signed/linux-x64",
     }),
   }),
 });
@@ -121,7 +168,10 @@ export function getPlatform(platformId) {
 export function getHostPlatformId({ platform = process.platform, arch = process.arch } = {}) {
   if (platform === "win32" && arch === "x64") return "windows-x64";
   if (platform === "darwin" && arch === "arm64") return "macos-arm64";
-  throw new Error(`Unsupported build host ${platform}-${arch}; RaioPDF ships Windows x64 and macOS arm64.`);
+  if (platform === "linux" && arch === "x64") return "linux-x64";
+  throw new Error(
+    `Unsupported build host ${platform}-${arch}; RaioPDF builds Windows x64, macOS arm64, and Linux x64.`,
+  );
 }
 
 /**
@@ -175,5 +225,6 @@ export function canonicalArtifactNames(platformId, version) {
   return Object.freeze({
     installer: `RaioPDF-${version}-${artifact.installerSuffix}`,
     updater: `RaioPDF-${version}-${artifact.updaterSuffix}`,
+    ...(artifact.packageSuffix ? { package: `RaioPDF-${version}-${artifact.packageSuffix}` } : {}),
   });
 }

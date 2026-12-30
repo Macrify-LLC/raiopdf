@@ -755,7 +755,7 @@ fn resolve_mcp_resource_dir(app_resource_dir: Option<&Path>) -> Option<PathBuf> 
         .ok()
         .and_then(|path| path.parent().map(PathBuf::from))?;
 
-    [
+    let mut candidates = vec![
         exe_dir.clone(),
         exe_dir.join("resources"),
         exe_dir.join("resource"),
@@ -766,9 +766,13 @@ fn resolve_mcp_resource_dir(app_resource_dir: Option<&Path>) -> Option<PathBuf> 
             .parent()
             .map(|parent| parent.join("Resources"))
             .unwrap_or_else(|| exe_dir.join("..").join("Resources")),
-    ]
-    .into_iter()
-    .find(|candidate| candidate.join("payload").is_dir())
+    ];
+    if cfg!(target_os = "linux") {
+        candidates.extend(engine_sidecar_core::linux_bundle_resource_dirs(&exe_dir));
+    }
+    candidates
+        .into_iter()
+        .find(|candidate| candidate.join("payload").is_dir())
 }
 
 #[tauri::command]

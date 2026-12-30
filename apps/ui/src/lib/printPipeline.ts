@@ -82,7 +82,7 @@ export interface PrintProgressEvent {
 }
 
 export interface PrintResult {
-  /** Windows `windows-gdi`/`ghostscript`/`printto`; macOS CUPS `lp`. */
+  /** Windows `windows-gdi`/`ghostscript`/`printto`; macOS and Linux CUPS `lp`. */
   method: "ghostscript" | "printto" | "windows-gdi" | "cups";
   gsInvocations: number;
   fallbackParts: number;

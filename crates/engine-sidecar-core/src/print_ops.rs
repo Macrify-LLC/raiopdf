@@ -30,14 +30,15 @@ use crate::path_ops::{
 // Error codes (extend the PathOpError vocabulary; same wire shape)
 // ---------------------------------------------------------------------------
 
-/// Printing is not supported on this platform (only Windows and macOS).
+/// Printing is not supported on this platform (only Windows, macOS and
+/// Linux), or a Linux system lacks the CUPS command-line client.
 pub const ERR_PRINT_NOT_SUPPORTED: &str = "PRINT_NOT_SUPPORTED";
 /// The user cancelled between segments/parts. Not a failure.
 pub const ERR_PRINT_CANCELLED: &str = "PRINT_CANCELLED";
 /// The divide-and-queue fallback would recurse into RaioPDF itself (RaioPDF
 /// is the registered `printto` handler for .pdf) — refused, never recursed.
 pub const ERR_PRINT_SELF_HANDLER: &str = "PRINT_FALLBACK_SELF_HANDLER";
-/// A CUPS print job left the queue with its printer stopped (macOS): the queue
+/// A CUPS print job left the queue with its printer stopped (macOS/Linux): the queue
 /// halted mid-job, so the document did not print completely. Reported instead
 /// of a false "sent" once completion polling can see the failure.
 pub const ERR_PRINT_FAILED: &str = "PRINT_FAILED";
@@ -137,13 +138,14 @@ pub fn list_printers() -> OpResult<Vec<PrinterInfo>> {
 // Unix (macOS / Linux): CUPS `lp` / `lpstat`
 // ---------------------------------------------------------------------------
 //
-// macOS drives the OS print pipeline directly through CUPS, so no bundled
-// toolchain (Ghostscript / qpdf) is needed: `lp` reads the file from disk and
-// spools it at any size, and `lpstat` enumerates destinations. Argument
+// macOS and Linux drive the OS print pipeline directly through CUPS, so no
+// bundled toolchain (Ghostscript / qpdf) is needed: `lp` reads the file from
+// disk and spools it at any size, `lpstat` enumerates destinations, and
+// `lpoptions` reports each queue's PageSize/InputSlot choices. Argument
 // construction and output parsing are pure (fixture-tested); the thin
-// `#[cfg(unix)]` shims below run the binaries. Advertised support stays
-// Windows + macOS (`platform_supported`) — the code compiles on Linux for CI
-// coverage, but Linux is not a release target.
+// `#[cfg(unix)]` shims below run the binaries. macOS always ships the CUPS
+// client; on Linux it comes from the distribution's CUPS client package, so
+// availability there also checks that the tools are on PATH.
 
 /// Parse `lpstat -e` output (one destination name per line) into printers,
 /// flagging the one whose name matches `default` (from `lpstat -d`).
@@ -516,11 +518,59 @@ fn run_capture(program: &str, arguments: &[&str]) -> OpResult<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// CUPS command-line tools the Unix print pipeline runs.
+#[cfg(unix)]
+const CUPS_CLIENT_TOOLS: [&str; 4] = ["lp", "lpstat", "lpoptions", "cancel"];
+
+/// Whether every CUPS client tool is an executable file in some directory of
+/// `path` (a `PATH`-style list). Pure apart from file metadata reads, so it
+/// is testable with a temporary directory.
+#[cfg(unix)]
+pub fn cups_client_on_path(path: Option<&std::ffi::OsStr>) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(path) = path else {
+        return false;
+    };
+    let directories: Vec<PathBuf> = std::env::split_paths(path).collect();
+    CUPS_CLIENT_TOOLS.iter().all(|tool| {
+        directories.iter().any(|directory| {
+            std::fs::metadata(directory.join(tool)).is_ok_and(|metadata| {
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            })
+        })
+    })
+}
+
+/// Whether the CUPS client tools can be run from this process.
+fn cups_client_present() -> bool {
+    #[cfg(unix)]
+    {
+        cups_client_on_path(std::env::var_os("PATH").as_deref())
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+#[cfg(unix)]
+fn cups_client_missing_error() -> PathOpError {
+    PathOpError {
+        code: ERR_PRINT_NOT_SUPPORTED,
+        message: "Printing needs the CUPS printing system. Install your Linux distribution's CUPS client package (cups-client on Debian and Ubuntu), then try again.".to_string(),
+    }
+}
+
 /// Enumerate CUPS destinations (`lpstat -e`), flagging the default
 /// (`lpstat -d`). A missing default is not an error — the list is still
-/// returned.
+/// returned. On Linux a missing CUPS client is reported as such rather than
+/// as a failed spawn.
 #[cfg(unix)]
 pub fn list_printers() -> OpResult<Vec<PrinterInfo>> {
+    if cfg!(target_os = "linux") && !cups_client_present() {
+        return Err(cups_client_missing_error());
+    }
     let names = run_capture("lpstat", &["-e"])?;
     let default_raw = run_capture("lpstat", &["-d"]).unwrap_or_default();
     Ok(parse_lpstat_printers(
@@ -636,19 +686,22 @@ pub fn list_printers() -> OpResult<Vec<PrinterInfo>> {
 }
 
 /// Whether the native print pipeline exists on this platform at all. Windows
-/// drives it through Ghostscript; macOS through CUPS `lp`.
+/// drives it through Ghostscript; macOS and Linux through CUPS `lp`.
 pub const fn platform_supported() -> bool {
-    cfg!(windows) || cfg!(target_os = "macos")
+    cfg!(windows) || cfg!(target_os = "macos") || cfg!(target_os = "linux")
 }
 
 /// Whether native printing is actually usable, given whether the bundled
 /// Ghostscript driver was found. Windows needs Ghostscript; macOS prints
-/// through the OS's CUPS `lp` and needs no bundled toolchain. Keeps all
-/// "what makes printing available where" knowledge in this module rather than
-/// the Tauri command layer.
+/// through the OS's CUPS `lp` and needs no bundled toolchain; Linux prints
+/// through CUPS too but needs its client tools installed. Keeps all "what
+/// makes printing available where" knowledge in this module rather than the
+/// Tauri command layer.
 pub fn print_available(ghostscript_present: bool) -> bool {
     if cfg!(target_os = "macos") {
         platform_supported()
+    } else if cfg!(target_os = "linux") {
+        platform_supported() && cups_client_present()
     } else {
         platform_supported() && ghostscript_present
     }
@@ -1621,11 +1674,80 @@ mod tests {
     // ---- CUPS (macOS / Linux) argument + parsing ----
 
     #[test]
-    fn platform_support_covers_windows_and_macos() {
+    fn platform_support_covers_windows_macos_and_linux() {
         assert_eq!(
             platform_supported(),
-            cfg!(windows) || cfg!(target_os = "macos")
+            cfg!(windows) || cfg!(target_os = "macos") || cfg!(target_os = "linux")
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_printing_needs_no_bundled_ghostscript() {
+        assert!(print_available(false));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_printing_needs_bundled_ghostscript() {
+        assert!(!print_available(false));
+        assert!(print_available(true));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_printing_follows_the_cups_client_not_ghostscript() {
+        let expected = cups_client_present();
+        assert_eq!(print_available(false), expected);
+        assert_eq!(print_available(true), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cups_client_detection_requires_every_executable_tool() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let unique = format!(
+            "raiopdf-cups-client-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(unique);
+        let first = root.join("first");
+        let second = root.join("second");
+        std::fs::create_dir_all(&first).expect("create first dir");
+        std::fs::create_dir_all(&second).expect("create second dir");
+        let write_tool = |dir: &Path, name: &str, mode: u32| {
+            let path = dir.join(name);
+            std::fs::write(&path, b"#!/bin/sh\n").expect("write tool");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+                .expect("chmod tool");
+        };
+        write_tool(&first, "lp", 0o755);
+        write_tool(&first, "lpstat", 0o755);
+        write_tool(&second, "lpoptions", 0o755);
+        // Not executable: must not count as installed.
+        write_tool(&second, "cancel", 0o644);
+        let path = std::env::join_paths([&first, &second]).expect("join path");
+
+        assert!(!cups_client_on_path(None));
+        assert!(!cups_client_on_path(Some(path.as_os_str())));
+        write_tool(&first, "cancel", 0o755);
+        assert!(cups_client_on_path(Some(path.as_os_str())));
+        assert!(!cups_client_on_path(Some(first.as_os_str())));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_cups_client_reports_a_clear_unsupported_error() {
+        let error = cups_client_missing_error();
+        assert_eq!(error.code, ERR_PRINT_NOT_SUPPORTED);
+        assert!(error.message.contains("CUPS"));
     }
 
     #[test]

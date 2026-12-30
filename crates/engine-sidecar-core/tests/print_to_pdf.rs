@@ -2,8 +2,8 @@
 //! PDF printer and prove the WHOLE document comes out — no truncation.
 //!
 //! This exercises the same `#[cfg(unix)]` code the packaged app uses on macOS
-//! (CUPS `lp`/`lpstat`), so it validates the print path end-to-end without a
-//! physical printer or an interactive print panel.
+//! and Linux (CUPS `lp`/`lpstat`), so it validates the print path end-to-end
+//! without a physical printer or an interactive print panel.
 //!
 //! It is gated on `RAIOPDF_CUPS_CANARY` because it needs a provisioned virtual
 //! printer (set up by the CI canary step); a normal `cargo test` run — which

@@ -25,7 +25,7 @@ Stirling-PDF code may be consumed only from MIT-licensed directories. Do not cop
 Native printing uses the same grant boundary: the UI sends a grant, printer
 name and job options; shell workers resolve the file and submit locally. The
 `print_printer_capabilities` command returns only driver/queue paper choices,
-and submission revalidates explicit choices. macOS uses CUPS; Windows retains
+and submission revalidates explicit choices. macOS and Linux use CUPS; Windows retains
 the default Ghostscript path and uses job-local GDI settings for paper
 overrides. See [`PRINTING.md`](PRINTING.md) for fitting, fallback and cancellation
 contracts. The bookmark rail shares the navigation panel's bounded height and

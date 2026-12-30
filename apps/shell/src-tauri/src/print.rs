@@ -5,14 +5,15 @@
 //! `engine_sidecar_core::print_ops` on the blocking pool. Document bytes never
 //! enter the WebView — the pipeline reads the file from disk. On Windows,
 //! Ghostscript talks to the spooler directly (`mswinpr2`), segment by segment
-//! with a `printto` fallback; on macOS, a single CUPS `lp` spool prints the
-//! file at any size. Either way, Chromium never holds the document.
+//! with a `printto` fallback; on macOS and Linux, a single CUPS `lp` spool
+//! prints the file at any size. Either way, the WebView never holds the
+//! document.
 //!
 //! Long-running (Windows): progress is emitted as `raiopdf-print-progress`
 //! events keyed by a caller-generated `jobToken`; `print_cancel` flips a
 //! cooperative flag checked between Ghostscript invocations and fallback parts.
-//! The macOS `lp` spool is atomic — one pass, no per-segment progress or
-//! cancel.
+//! The CUPS `lp` spool (macOS/Linux) is atomic: one pass, no per-segment
+//! progress; cancel removes the queued CUPS job.
 
 #[cfg(windows)]
 use engine_sidecar_core::path_ops::page_count;
@@ -147,13 +148,14 @@ fn emit_cups_phase(app: &tauri::AppHandle, job_token: &str, phase: &'static str)
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrintStatusResponse {
-    /// True on Windows and macOS; false on unsupported targets.
+    /// True on Windows, macOS and Linux; false on unsupported targets.
     pub platform_supported: bool,
     /// Whether the bundled Ghostscript toolchain is present (the Windows print
-    /// driver). Not required on macOS, which prints through CUPS `lp`.
+    /// driver). Not required on macOS or Linux, which print through CUPS `lp`.
     pub ghostscript: bool,
     /// The UI's single gate. Windows needs platform + Ghostscript; macOS needs
-    /// only the platform (CUPS ships with the OS).
+    /// only the platform (CUPS ships with the OS); Linux needs the CUPS client
+    /// tools (`lp`, `lpstat`, `lpoptions`, `cancel`) on PATH.
     pub available: bool,
 }
 

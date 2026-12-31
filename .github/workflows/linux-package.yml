@@ -1,0 +1,291 @@
+name: Linux package
+
+# Assembles the linux-x64 payload (JRE, Stirling JAR, Node MCP
+# runtime, OCR toolchain built from pinned source), builds the .deb and the
+# AppImage, installs the .deb and smokes what got installed. Separate from
+# ci.yml so the Windows/macOS jobs are untouched. See docs/LINUX.md.
+#
+# Runs on ubuntu-22.04 on purpose: the oldest supported runner image has the
+# oldest glibc (2.35), so binaries built here load on newer distros too.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: &package-inputs
+      - .github/workflows/linux-package.yml
+      - apps/engine-host/**
+      - apps/mcp/**
+      - apps/mcp-launcher/**
+      - apps/shell/**
+      - crates/**
+      - engine/**
+      - installer/**
+      - scripts/build-linux-appimage.sh
+      - scripts/generate-legal-notices.mjs
+      - scripts/smoke-packaged-linux.mjs
+      - scripts/validate-package-boundary.mjs
+      - Cargo.lock
+      - pnpm-lock.yaml
+  pull_request:
+    paths: *package-inputs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-package-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Build and smoke .deb + AppImage (linux-x64)
+    runs-on: ubuntu-22.04
+
+    env:
+      PAYLOAD_PLATFORM: linux-x64
+      # appimagetool is itself an AppImage; the runner has no FUSE, so let it
+      # extract and run instead of mounting.
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Assert x86_64 runner
+        run: test "$(uname -m)" = "x86_64"
+
+      # The native OCR build, the Gradle engine build, the Rust build and two
+      # package formats (each a full copy of the payload) need more room than
+      # the image leaves free. Drop toolchains this job never uses.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+
+      # Tauri's Linux prerequisites (same set as ci.yml's shell job), the native
+      # toolchain assemble-linux-x64.sh checks for, and the smoke's needs
+      # (xvfb for the GUI launch, file for appimagetool).
+      - name: Install system packages
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            libayatana-appindicator3-dev libgtk-3-dev librsvg2-dev libwebkit2gtk-4.1-dev patchelf
+            build-essential cmake autoconf automake libtool pkg-config nasm
+            binutils curl patch xz-utils file xvfb xauth
+
+      - name: Check native build tools
+        run: |
+          for tool in cmake make gcc g++ nasm autoreconf libtoolize pkg-config readelf objdump patch xz xvfb-run; do
+            command -v "$tool" >/dev/null 2>&1 || { echo "missing required build tool: $tool" >&2; exit 1; }
+          done
+          ldd --version | head -1
+
+      # corepack must run before setup-node: the pnpm cache resolver needs pnpm on PATH
+      - name: Enable pnpm from packageManager
+        run: corepack enable
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      - name: Cache Rust build output
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Keep in step with runs-on: a cache from a newer image would link
+          # against a newer glibc than this job promises.
+          prefix-key: v0-rust-ubuntu-22.04
+          workspaces: . -> target
+
+      - name: Set up JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          # Stirling's classfiles are Java 25 (docs/ENGINE-VENDORING.md); Gradle
+          # launches on this JDK.
+          java-version: 25
+
+      - name: Cache payload downloads and native prefixes
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # Only verified downloads and the compiled native prefixes; never
+          # work/. No restore-keys: a stale native prefix passes the assembler's
+          # existence-only guards, so a partial-key restore after a pin or
+          # recipe change would ship old binaries.
+          path: |
+            installer/.payload-cache/linux-x64/downloads
+            installer/.payload-cache/linux-x64/prefix
+          key: payload-linux-x64-ubuntu-22.04-${{ hashFiles('installer/PINS.linux-x64.env', 'installer/ocrmypdf-linux-requirements.txt', 'installer/ghostscript-patches/*', 'engine/PINNED_TAG', 'installer/assemble-linux-x64.sh') }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Platform and packaging unit tests
+        run: |
+          pnpm test:platforms
+          node scripts/validate-package-boundary.test.mjs
+
+      # Assembles payload/linux-x64 (native OCR tools from source, JRE, Stirling
+      # JAR, MCP runtime, legal notices) + external bins
+      # (target/release/raiopdf-engine-host, raiopdf-mcp).
+      - name: Prepare shell bundle (payload + external bins)
+        run: pnpm prepare:shell-bundle:linux-x64
+
+      - name: Verify Linux payload
+        run: node installer/run-payload-assembler.mjs --platform linux-x64 --verify
+
+      - name: Validate staged payload boundary
+        run: node scripts/validate-package-boundary.mjs --platform linux-x64 --root apps/shell/src-tauri/payload/linux-x64
+
+      # Tauri invokes only the UI build; help content is resolved from a
+      # generated dist/, so rebuild it before packaging.
+      - name: Build help content
+        run: pnpm --filter @raiopdf/help-content build
+
+      # Packaging copies the payload twice (deb + AppDir), so drop the throwaway
+      # build trees first. Neither path is cached.
+      - name: Prune native build trees before packaging
+        run: |
+          rm -rf installer/.payload-cache/linux-x64/work engine/upstream
+          df -h /
+
+      # No signing and no updater artifacts: these are unsigned test packages.
+      # The .deb is built and uploaded on its own first, so a failure in the
+      # AppImage step still leaves an installable package behind.
+      - name: Build .deb
+        run: pnpm --filter @raiopdf/shell tauri build --config src-tauri/tauri.linux-x64.conf.json --bundles deb
+
+      - name: Locate .deb
+        id: deb
+        run: |
+          deb=$(ls target/release/bundle/deb/*.deb | head -1)
+          test -f "$deb"
+          ls -la "$deb"
+          echo "deb=$deb" >> "$GITHUB_OUTPUT"
+          dpkg-deb --info "$deb"
+
+      - name: Upload .deb
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: raiopdf-linux-x64-deb
+          path: ${{ steps.deb.outputs.deb }}
+          if-no-files-found: error
+          retention-days: 14
+
+      # Made from the .deb rather than by Tauri's appimage target: that target
+      # runs linuxdeploy, which fails on the bundled JRE's private libraries.
+      # See scripts/build-linux-appimage.sh.
+      - name: Build AppImage
+        env:
+          DEB: ${{ steps.deb.outputs.deb }}
+        run: bash scripts/build-linux-appimage.sh "$DEB" target/release/bundle/appimage
+
+      - name: Locate AppImage
+        id: appimage
+        run: |
+          appimage=$(ls target/release/bundle/appimage/*.AppImage | head -1)
+          test -f "$appimage"
+          ls -la "$appimage"
+          echo "appimage=$appimage" >> "$GITHUB_OUTPUT"
+
+      - name: Upload AppImage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: raiopdf-linux-x64-appimage
+          path: ${{ steps.appimage.outputs.appimage }}
+          if-no-files-found: error
+          retention-days: 14
+
+      # AGPL source correspondence: the exact sources the bundled gs was built
+      # from travel with the binaries. That is the Ghostscript archive, the
+      # three library archives that replace its copies, and the patches.
+      - name: Upload Ghostscript source
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: raiopdf-linux-x64-ghostscript-source
+          path: |
+            installer/.payload-cache/linux-x64/downloads/ghostscript-*.tar.xz
+            installer/.payload-cache/linux-x64/downloads/zlib-*.tar.gz
+            installer/.payload-cache/linux-x64/downloads/libpng-*.tar.xz
+            installer/.payload-cache/linux-x64/downloads/tiff-*.tar.gz
+            installer/ghostscript-patches/*.patch
+          if-no-files-found: error
+          retention-days: 14
+
+      # --- Integrity gates on what the packages hold, not the staging copy. ---
+
+      - name: Verify payload inside the AppImage
+        env:
+          APPIMAGE: ${{ steps.appimage.outputs.appimage }}
+        run: |
+          dir="$RUNNER_TEMP/appimage"
+          rm -rf "$dir" && mkdir -p "$dir"
+          chmod +x "$APPIMAGE"
+          (cd "$dir" && "$GITHUB_WORKSPACE/$APPIMAGE" --appimage-extract >/dev/null)
+          payload=$(find "$dir/squashfs-root/usr/lib" -mindepth 2 -maxdepth 2 -type d -name payload | head -1)
+          test -n "$payload" || { echo "no payload in the AppImage" >&2; exit 1; }
+          echo "AppImage payload: $payload"
+          RAIOPDF_PAYLOAD_DIR="$payload" node installer/run-payload-assembler.mjs --platform linux-x64 --verify
+          node scripts/validate-package-boundary.mjs --platform linux-x64 --root "$payload"
+          rm -rf "$dir"
+
+      # The entry point the saved AI client configurations use (docs/LINUX.md).
+      - name: Start the MCP connector through the AppImage
+        env:
+          APPIMAGE: ${{ steps.appimage.outputs.appimage }}
+        run: |
+          request='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}'
+          reply=$( (echo "$request"; sleep 10) | "$GITHUB_WORKSPACE/$APPIMAGE" --raiopdf-mcp)
+          echo "$reply"
+          grep -q '"serverInfo"' <<<"$reply"
+
+      - name: Install the .deb
+        env:
+          DEB: ${{ steps.deb.outputs.deb }}
+        run: |
+          sudo apt-get install -y -q "$GITHUB_WORKSPACE/$DEB"
+          pkg=$(dpkg-deb -f "$DEB" Package)
+          dpkg -L "$pkg" | grep -E '/usr/bin/|\.desktop$' || true
+
+      - name: Verify installed payload
+        env:
+          DEB: ${{ steps.deb.outputs.deb }}
+        run: |
+          pkg=$(dpkg-deb -f "$DEB" Package)
+          launcher=$(dpkg -L "$pkg" | grep '/payload/ocr/ocrmypdf$' | head -1)
+          payload=${launcher%/ocr/ocrmypdf}
+          test -d "$payload" || { echo "no payload installed by $pkg" >&2; exit 1; }
+          echo "installed payload: $payload"
+          RAIOPDF_PAYLOAD_DIR="$payload" node installer/run-payload-assembler.mjs --platform linux-x64 --verify
+          node scripts/validate-package-boundary.mjs --platform linux-x64 --root "$payload"
+
+      # The staging copy and the build tree are not needed by the smoke; make
+      # sure nothing can fall back to them.
+      - name: Remove staging payload
+        run: rm -rf apps/shell/src-tauri/payload/linux-x64
+
+      # Boots the INSTALLED engine-host with RAIOPDF_ENGINE_* stripped and a
+      # plain /usr/bin:/bin PATH, hits the loopback status/OCR/PDF-A endpoints,
+      # OCRs an image-only PDF with the bundled ocrmypdf, then launches the
+      # .desktop binary under Xvfb and checks it stays up.
+      - name: Smoke the installed package
+        env:
+          DEB: ${{ steps.deb.outputs.deb }}
+          RAIOPDF_SMOKE_STDERR_LOG: ${{ runner.temp }}/raiopdf-smoke/engine-host.stderr.log
+        run: xvfb-run -a --server-args="-screen 0 1280x800x24" node scripts/smoke-packaged-linux.mjs --deb "$DEB" --gui
+
+      - name: Upload smoke logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-smoke-logs
+          path: ${{ runner.temp }}/raiopdf-smoke
+          if-no-files-found: ignore
+          retention-days: 7

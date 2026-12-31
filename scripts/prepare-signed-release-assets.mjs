@@ -24,6 +24,7 @@ import { verifyAuthenticodeSignature } from "./authenticode.mjs";
 import { verifyTauriUpdaterSignature } from "./minisign.mjs";
 import {
   PLATFORM_IDS,
+  SIGNED_RELEASE_PLATFORM_IDS,
   canonicalArtifactNames,
   getPlatform,
   platformPath,
@@ -992,13 +993,13 @@ export function combineSignedReleaseAssets({
   const resolvedRoot = path.resolve(stageRoot);
 
   const stages = {};
-  for (const platformId of PLATFORM_IDS) {
+  for (const platformId of SIGNED_RELEASE_PLATFORM_IDS) {
     const platform = getPlatform(platformId);
     const stageDir = path.join(resolvedRoot, path.basename(platform.paths.releaseStageDir));
     stages[platformId] = validateStageForCombine({ platformId, stageDir, version });
   }
 
-  const platformArtifacts = findStagedUpdaterArtifacts(resolvedRoot, [...PLATFORM_IDS]);
+  const platformArtifacts = findStagedUpdaterArtifacts(resolvedRoot, [...SIGNED_RELEASE_PLATFORM_IDS]);
   if (!skipUpdaterSignature) {
     for (const artifact of platformArtifacts) {
       const stageDir = stages[artifact.platformId].stageDir;

@@ -1,4 +1,5 @@
 import type { DownloadEvent, Update } from "@tauri-apps/plugin-updater";
+import { runtimePlatform } from "./runtimePlatform";
 
 export type AppUpdatePhase =
   | "unavailable"
@@ -30,8 +31,12 @@ export const UPDATE_IDLE_STATUS: AppUpdateStatus = {
   message: "RaioPDF checks GitHub for signed release metadata.",
 };
 
+/**
+ * The signed release feed (latest.json) covers Windows and macOS only, so the
+ * Linux packages never check it.
+ */
 export function isUpdaterRuntime(): boolean {
-  return "__TAURI_INTERNALS__" in window;
+  return "__TAURI_INTERNALS__" in window && runtimePlatform() !== "linux";
 }
 
 /**

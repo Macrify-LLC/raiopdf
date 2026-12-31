@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use engine_sidecar_core::path_ops::PathOpError;
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
+use tauri::Manager;
 
 use crate::{DirectoryGrants, FileGrants};
 
@@ -755,7 +757,7 @@ fn resolve_mcp_resource_dir(app_resource_dir: Option<&Path>) -> Option<PathBuf> 
         .ok()
         .and_then(|path| path.parent().map(PathBuf::from))?;
 
-    [
+    let mut candidates = vec![
         exe_dir.clone(),
         exe_dir.join("resources"),
         exe_dir.join("resource"),
@@ -766,24 +768,71 @@ fn resolve_mcp_resource_dir(app_resource_dir: Option<&Path>) -> Option<PathBuf> 
             .parent()
             .map(|parent| parent.join("Resources"))
             .unwrap_or_else(|| exe_dir.join("..").join("Resources")),
-    ]
-    .into_iter()
-    .find(|candidate| candidate.join("payload").is_dir())
+    ];
+    if cfg!(target_os = "linux") {
+        candidates.extend(engine_sidecar_core::linux_bundle_resource_dirs(&exe_dir));
+    }
+    candidates
+        .into_iter()
+        .find(|candidate| candidate.join("payload").is_dir())
+}
+
+/// The connector path to give AI clients when RaioPDF runs from an AppImage:
+/// the bundled one is inside a mount that only lasts as long as RaioPDF is open
+/// (see `appimage.rs`). `Ok(None)` means the bundled path is fine to save.
+#[cfg(target_os = "linux")]
+fn appimage_launcher(app: &tauri::AppHandle, write: bool) -> Result<Option<PathBuf>, String> {
+    if std::env::var_os("RAIOPDF_MCP_BIN").is_some() {
+        return Ok(None);
+    }
+    let Some(appimage) = crate::appimage::running_from() else {
+        return Ok(None);
+    };
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("app data dir unavailable: {error}"))?;
+    if write {
+        crate::appimage::write_launcher(&app_data_dir, &appimage)
+            .map_err(|error| format!("failed to write the MCP launcher: {error}"))?;
+    }
+    Ok(Some(crate::appimage::launcher_path(&app_data_dir)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn appimage_launcher(_app: &tauri::AppHandle, _write: bool) -> Result<Option<PathBuf>, String> {
+    Ok(None)
+}
+
+/// Run at startup, so AI clients that were already set up follow an AppImage
+/// that was moved or replaced by a newer one.
+pub(crate) fn refresh_appimage_launcher(app: &tauri::AppHandle) -> Result<(), String> {
+    if is_enabled() {
+        appimage_launcher(app, true)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
-pub fn mcp_status() -> McpStatus {
+pub fn mcp_status(app: tauri::AppHandle) -> McpStatus {
+    let enabled = is_enabled();
+    let path = match appimage_launcher(&app, enabled) {
+        Ok(None) => resolve_mcp_binary(),
+        Ok(launcher) => launcher,
+        Err(_) => None,
+    };
     McpStatus {
-        enabled: is_enabled(),
-        path: resolve_mcp_binary().map(|path| path.to_string_lossy().into_owned()),
+        enabled,
+        path: path.map(|path| path.to_string_lossy().into_owned()),
     }
 }
 
 #[tauri::command]
-pub fn mcp_set_enabled(enabled: bool) -> Result<(), String> {
+pub fn mcp_set_enabled(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
     let path = flag_path();
 
     if enabled {
+        appimage_launcher(&app, true)?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|error| format!("failed to create MCP config directory: {error}"))?;

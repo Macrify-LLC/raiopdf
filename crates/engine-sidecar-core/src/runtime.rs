@@ -4,7 +4,10 @@
 //! Source/build trees may namespace payloads by platform; callers should pass
 //! the selected root explicitly when more than one is present.
 
-use std::path::{Path, PathBuf};
+use std::{
+    ffi::{OsStr, OsString},
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimePlatform {
@@ -125,6 +128,30 @@ pub fn payload_path_entries(payload_dir: &Path, platform: RuntimePlatform) -> Ve
     entries.into_iter().filter(|path| path.is_dir()).collect()
 }
 
+/// `GLIBC_TUNABLES` for the engine JVM on Linux: the inherited value plus
+/// `glibc.rtld.execstack=2`, so glibc 2.41+ still loads JPDFium's bundled ICU
+/// (marked as needing an executable stack). `None` on other platforms, and
+/// when the inherited value already sets the tunable.
+pub fn linux_engine_glibc_tunables(inherited: Option<&OsStr>) -> Option<OsString> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    const EXECSTACK: &str = "glibc.rtld.execstack=2";
+    match inherited.map(OsStr::to_string_lossy) {
+        Some(existing)
+            if existing
+                .split(':')
+                .any(|item| item.starts_with("glibc.rtld.execstack=")) =>
+        {
+            None
+        }
+        Some(existing) if !existing.is_empty() => {
+            Some(OsString::from(format!("{existing}:{EXECSTACK}")))
+        }
+        _ => Some(OsString::from(EXECSTACK)),
+    }
+}
+
 fn join_parts(root: &Path, parts: &[&str]) -> PathBuf {
     parts
         .iter()
@@ -222,5 +249,30 @@ mod tests {
             expected_payload_path(PayloadTool::Ocrmypdf, RuntimePlatform::Unix),
             "ocr/ocrmypdf"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_glibc_tunables_add_execstack_once() {
+        assert_eq!(
+            linux_engine_glibc_tunables(None),
+            Some(OsString::from("glibc.rtld.execstack=2"))
+        );
+        assert_eq!(
+            linux_engine_glibc_tunables(Some(OsStr::new("glibc.malloc.arena_max=2"))),
+            Some(OsString::from(
+                "glibc.malloc.arena_max=2:glibc.rtld.execstack=2"
+            ))
+        );
+        assert_eq!(
+            linux_engine_glibc_tunables(Some(OsStr::new("glibc.rtld.execstack=1"))),
+            None
+        );
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn glibc_tunables_are_linux_only() {
+        assert_eq!(linux_engine_glibc_tunables(None), None);
     }
 }

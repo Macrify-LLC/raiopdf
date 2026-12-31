@@ -257,9 +257,24 @@ export function validatePackageBoundary({ rootDir, platformId }) {
         `validate-package-boundary: windows-x64 package contains Mach-O binary ${relativePath}.`,
       );
     }
-    if (binary?.format === "elf") {
+    if (platformId !== "linux-x64" && binary?.format === "elf") {
       throw new Error(
         `validate-package-boundary: ${platformId} package contains Linux ELF binary ${relativePath}.`,
+      );
+    }
+    if (platformId === "linux-x64" && (binary?.format === "pe" || binary?.format === "mach-o")) {
+      throw new Error(
+        `validate-package-boundary: linux-x64 package contains ${binary.format === "pe" ? "PE" : "Mach-O"} binary ${relativePath}.`,
+      );
+    }
+    if (
+      platformId === "linux-x64" &&
+      binary?.format === "elf" &&
+      binary.architecture !== "x86_64" &&
+      !isNativeException
+    ) {
+      throw new Error(
+        `validate-package-boundary: linux-x64 package contains ${binary.architecture} ELF binary ${relativePath}; only x86_64 is allowed.`,
       );
     }
     if (
@@ -382,17 +397,18 @@ export function expectedPlatformReleaseAssets({
   includeLatest = false,
 }) {
   const names = canonicalArtifactNames(platformId, version);
-  const platformQualifier = platformId === "macos-arm64" ? "-macos-arm64" : "";
+  // Windows keeps its original unqualified compliance names; every later
+  // platform qualifies them with its id so assets never collide in a release.
+  const platformQualifier = platformId === "windows-x64" ? "" : `-${platformId}`;
   const complianceName = (suffix) => `RaioPDF-${version}${platformQualifier}-${suffix}`;
-  const ghostscriptSource = platformId === "macos-arm64"
-    ? `ghostscript-${requireNonEmptyString("ghostscriptVersion", ghostscriptVersion)}-macos-arm64-source.tar.xz`
-    : `ghostscript-${requireNonEmptyString("ghostscriptVersion", ghostscriptVersion)}-source.tar.xz`;
-  const checksums = platformId === "macos-arm64"
-    ? "SHA256SUMS-macos-arm64.txt"
-    : "SHA256SUMS.txt";
+  const ghostscriptSource = platformId === "windows-x64"
+    ? `ghostscript-${requireNonEmptyString("ghostscriptVersion", ghostscriptVersion)}-source.tar.xz`
+    : `ghostscript-${requireNonEmptyString("ghostscriptVersion", ghostscriptVersion)}-${platformId}-source.tar.xz`;
+  const checksums = platformChecksumsName(platformId);
   const assets = new Set([
     names.installer,
     names.updater,
+    ...(names.package ? [names.package] : []),
     `${names.updater}.sig`,
     complianceName("third-party-notices.txt"),
     complianceName("component-manifest.json"),
@@ -404,6 +420,10 @@ export function expectedPlatformReleaseAssets({
   ]);
   if (includeLatest) assets.add("latest.json");
   return [...assets].sort((a, b) => a.localeCompare(b));
+}
+
+function platformChecksumsName(platformId) {
+  return platformId === "windows-x64" ? "SHA256SUMS.txt" : `SHA256SUMS-${platformId}.txt`;
 }
 
 function sha256(filePath) {
@@ -450,9 +470,7 @@ export function validatePlatformReleaseStage({
   }
 
   const checksumEntries = new Map();
-  const checksumsName = platformId === "macos-arm64"
-    ? "SHA256SUMS-macos-arm64.txt"
-    : "SHA256SUMS.txt";
+  const checksumsName = platformChecksumsName(platformId);
   for (const line of readFileSync(path.join(boundary.rootDir, checksumsName), "utf8")
     .trim()
     .split(/\r?\n/u)) {

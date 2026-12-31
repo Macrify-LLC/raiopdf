@@ -12,6 +12,14 @@ if (args.size > 0) {
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, "..");
 const targetTriple = getTargetTriple();
+// The Linux package ships x86_64 glibc sidecars only (the linux-x64 platform
+// descriptor's rustTarget). Refuse to stage a real arm64 or musl build under
+// that package's resources; compile-only stubs may use any host triple.
+if (!stubMode && process.platform === "linux" && targetTriple !== "x86_64-unknown-linux-gnu") {
+  throw new Error(
+    `Linux external binaries must be built for x86_64-unknown-linux-gnu, got ${targetTriple}.`,
+  );
+}
 const extension = process.platform === "win32" ? ".exe" : "";
 const targetDir = path.join(repoRoot, "target", "release");
 const binariesDir = path.join(repoRoot, "apps", "shell", "src-tauri", "binaries");

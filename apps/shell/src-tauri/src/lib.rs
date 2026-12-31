@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod appimage;
 mod diagnostics;
 #[cfg(feature = "e2e-webdriver")]
 mod e2e_dialog;
@@ -2993,6 +2995,9 @@ pub fn run() {
                 app_data_dir.clone(),
                 resource_dir,
             ));
+            if let Err(error) = mcp::refresh_appimage_launcher(app.handle()) {
+                let _ = diagnostics.record_shell_event("mcp-launcher", &error);
+            }
             app.manage(manager);
             app.manage(diagnostics);
             app.manage(PendingPdfBytes::default());

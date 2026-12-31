@@ -58,6 +58,10 @@ pnpm install --frozen-lockfile
 pnpm prepare:shell-bundle      # assembles payload/windows-x64 + builds Windows external bins
 ```
 
+On Linux x86_64 run `pnpm prepare:shell-bundle:linux-x64` instead, and run the canary under a
+UTF-8 locale (`LANG=C.UTF-8` is enough): without one, Chromium drops the "Part N of M"
+download names and the filing test fails.
+
 `prepare:shell-bundle` downloads the JRE, Stirling JAR, and the OCR toolchain (~hundreds of
 MB, cached under `installer/.payload-cache/`). It only needs to run when the payload is
 missing or the pins change.
@@ -123,8 +127,7 @@ engine-host's app-data dir + teed stderr for the smoke job (`engine-smoke-logs-m
 
 **Triggers.** Both canary jobs run **nightly** against `main`, on **manual dispatch** from
 the Actions tab, and on **pull requests carrying the `run-canary` label** — the CI path for
-contributors who can't run the canary locally (the payload engine is desktop-native, Windows
-or macOS arm64). The engine-smoke job is **schedule/dispatch only** (it never runs on a PR);
+contributors who can't run the canary locally. The engine-smoke job is **schedule/dispatch only** (it never runs on a PR);
 a `run-engine-smoke` label can be added later if per-PR demand appears.
 
 **First runs are measurement runs.** The macOS jobs assemble a large payload cold; the first

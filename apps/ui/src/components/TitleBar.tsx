@@ -53,6 +53,10 @@ export function TitleBar({
   const desktopRuntime = platform !== "web";
   const macOS = platform === "macos";
   const showWindowControls = platform === "windows";
+  // macOS shows the shell's native menu in the global menu bar and Linux shows
+  // it as a GTK menu bar under the system title bar, so the in-app stand-in
+  // would duplicate it there.
+  const nativeMenuBar = macOS || platform === "linux";
   const hasTabs = tabs.length > 0;
   const [tabMenu, setTabMenu] = useState<{
     tabId: string;
@@ -119,7 +123,7 @@ export function TitleBar({
         <RaioWordmarkIcon height={24} className="title-bar__wordmark-mark" />
       </div>
 
-      {!macOS ? (
+      {!nativeMenuBar ? (
         <MenuBar
           hasDocument={hasDocument}
           canUndo={canUndo}

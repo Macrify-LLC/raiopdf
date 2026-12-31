@@ -264,13 +264,25 @@ fn platform_app_data_root() -> PathBuf {
         .unwrap_or_else(env::temp_dir)
 }
 
+/// Linux and other Unix desktops: the same root Tauri's `app_data_dir` uses
+/// (`$XDG_DATA_HOME`, else `~/.local/share`), so the host's state sits beside
+/// the shell's and `--diagnostics` reads the shell's real `app.log`. A
+/// relative `XDG_DATA_HOME` is invalid per the XDG spec and ignored, matching
+/// the shell's resolution.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn platform_app_data_root() -> PathBuf {
-    env::var_os("XDG_STATE_HOME")
+    xdg_data_root(env::var_os("XDG_DATA_HOME"), env::var_os("HOME"))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn xdg_data_root(
+    xdg_data_home: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> PathBuf {
+    xdg_data_home
         .map(PathBuf::from)
-        .or_else(|| {
-            env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("state"))
-        })
+        .filter(|path| path.is_absolute())
+        .or_else(|| home.map(|home| PathBuf::from(home).join(".local").join("share")))
         .unwrap_or_else(env::temp_dir)
 }
 
@@ -339,6 +351,23 @@ mod tests {
         let dir = env::temp_dir().join(format!("raiopdf-engine-host-{name}-{unique}"));
         std::fs::create_dir_all(&dir).expect("create temp dir");
         dir
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn linux_data_root_matches_the_shells_xdg_data_dir() {
+        assert_eq!(
+            xdg_data_root(Some("/xdg/data".into()), Some("/home/user".into())),
+            PathBuf::from("/xdg/data")
+        );
+        assert_eq!(
+            xdg_data_root(Some("relative".into()), Some("/home/user".into())),
+            PathBuf::from("/home/user/.local/share")
+        );
+        assert_eq!(
+            xdg_data_root(None, Some("/home/user".into())),
+            PathBuf::from("/home/user/.local/share")
+        );
     }
 
     /// The walk-up is the one piece of this that is easy to get silently wrong: a

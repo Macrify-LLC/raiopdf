@@ -248,7 +248,7 @@ pub fn convert_pdf_to_docx(input: &Path, output: &Path) -> OpResult<()> {
         let _ = (input, output);
         Err(word_error(
             ERR_WORD_NOT_SUPPORTED,
-            "Word PDF reflow is only available on Windows.",
+            "Word PDF reflow needs Microsoft Word, which is only available on Windows and macOS.",
         ))
     }
 }
@@ -284,7 +284,7 @@ pub fn convert_docx_to_pdf_with_toolchain(
         let _ = (toolchain, input, output, markup);
         Err(word_error(
             ERR_WORD_NOT_SUPPORTED,
-            "Word DOCX conversion is only available on Windows.",
+            "Word DOCX conversion needs Microsoft Word, which is only available on Windows and macOS.",
         ))
     }
 }

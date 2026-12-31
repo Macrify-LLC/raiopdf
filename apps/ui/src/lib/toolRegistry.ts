@@ -1,4 +1,5 @@
 import type { EditToolId } from "./edits";
+import type { RuntimePlatform } from "./runtimePlatform";
 
 export type ToolGroupId = "edit" | "organize" | "comment-ocr" | "legal";
 
@@ -39,6 +40,19 @@ export const ORGANIZE_TOOLS = [
   { id: "properties", label: "Document Properties", group: "organize", helpArticleId: "properties", description: "View document metadata, size, page count, and text-layer status." },
   { id: "rotate", label: "Rotate Pages", group: "organize", helpArticleId: "rotate", description: "Rotate the selected pages clockwise." },
 ] as const satisfies readonly ToolRegistryEntry[];
+
+/**
+ * The Organize tools to list on a platform. PDF -> Word drives Microsoft Word,
+ * which has no Linux version, so Linux leaves the row out instead of offering a
+ * tool that can only fail.
+ */
+export function organizeToolsForPlatform(
+  platform: RuntimePlatform,
+): readonly (typeof ORGANIZE_TOOLS)[number][] {
+  return platform === "linux"
+    ? ORGANIZE_TOOLS.filter((tool) => tool.id !== "pdf-to-word")
+    : ORGANIZE_TOOLS;
+}
 
 // Substantive document edits — operations that change the real PDF content
 // (engine round-trips with review/commit), as opposed to the annotation

@@ -40,6 +40,19 @@ test("macOS overlay is Apple Silicon-only by command contract and contains no Wi
   assert.equal(JSON.stringify(macos).includes("universal"), false);
 });
 
+test("Linux overlay maps only the Linux payload and builds the .deb (the AppImage is made from it)", () => {
+  const linux = config("tauri.linux-x64.conf.json");
+  assert.equal(linux.bundle.active, true);
+  assert.deepEqual(linux.bundle.targets, ["deb"]);
+  assert.deepEqual(linux.bundle.resources, { "payload/linux-x64": "payload" });
+  assert.equal(linux.bundle.windows, undefined);
+  assert.equal(linux.bundle.macOS, undefined);
+  const serialized = JSON.stringify(linux);
+  for (const foreign of ["windows-x64", "macos-arm64", "nsis", "dmg", "universal"]) {
+    assert.equal(serialized.includes(foreign), false, `Linux overlay mentions ${foreign}`);
+  }
+});
+
 test("macOS signed bundle grants Apple Events only through the app entitlement and usage plist", () => {
   const signed = config("tauri.macos.signing.conf.json");
   const infoPlist = readFileSync(path.join(repoRoot, "apps/shell/src-tauri/Info.plist"), "utf8");

@@ -132,6 +132,81 @@ describe("platform package boundary", () => {
   });
 });
 
+describe("linux-x64 package boundary", () => {
+  it("allows only x86_64 ELF binaries and rejects Windows and macOS files", () => {
+    withTempDir((root) => {
+      mkdirSync(path.join(root, "ocr", "qpdf", "bin"), { recursive: true });
+      writeFileSync(path.join(root, "ocr", "qpdf", "bin", "qpdf"), elfHeader(0x3e));
+      writeFileSync(path.join(root, "README.txt"), "not native");
+      assert.equal(
+        validatePackageBoundary({ rootDir: root, platformId: "linux-x64" }).fileCount,
+        2,
+      );
+
+      writeFileSync(path.join(root, "arm-helper"), elfHeader(0xb7));
+      assert.throws(
+        () => validatePackageBoundary({ rootDir: root, platformId: "linux-x64" }),
+        /contains arm64 ELF binary arm-helper; only x86_64 is allowed/,
+      );
+      rmSync(path.join(root, "arm-helper"));
+
+      writeFileSync(path.join(root, "hidden-mac"), machOHeader(0x0100000c));
+      assert.throws(
+        () => validatePackageBoundary({ rootDir: root, platformId: "linux-x64" }),
+        /contains Mach-O binary hidden-mac/,
+      );
+      rmSync(path.join(root, "hidden-mac"));
+
+      writeFileSync(path.join(root, "hidden-windows"), peHeader(0x8664));
+      assert.throws(
+        () => validatePackageBoundary({ rootDir: root, platformId: "linux-x64" }),
+        /contains PE binary hidden-windows/,
+      );
+      rmSync(path.join(root, "hidden-windows"));
+
+      writeFileSync(path.join(root, "ocrmypdf.cmd"), "@echo off");
+      assert.throws(
+        () => validatePackageBoundary({ rootDir: root, platformId: "linux-x64" }),
+        /foreign marker/,
+      );
+      rmSync(path.join(root, "ocrmypdf.cmd"));
+
+      writeFileSync(path.join(root, "libqpdf.dylib"), "not really");
+      assert.throws(
+        () => validatePackageBoundary({ rootDir: root, platformId: "linux-x64" }),
+        /foreign marker/,
+      );
+    });
+  });
+
+  it("keeps Linux ELF files out of the Windows and macOS packages", () => {
+    withTempDir((root) => {
+      writeFileSync(path.join(root, "qpdf"), elfHeader(0x3e));
+      for (const platformId of ["windows-x64", "macos-arm64"]) {
+        assert.throws(
+          () => validatePackageBoundary({ rootDir: root, platformId }),
+          /contains Linux ELF binary qpdf/,
+        );
+      }
+    });
+  });
+
+  it("names the Linux release assets with the platform qualifier", () => {
+    const assets = expectedPlatformReleaseAssets({
+      platformId: "linux-x64",
+      version: "1.2.3",
+      ghostscriptVersion: "10.07.1",
+    });
+    assert.ok(assets.includes("RaioPDF-1.2.3-linux-x64.AppImage"));
+    assert.ok(assets.includes("RaioPDF-1.2.3-linux-x64.AppImage.sig"));
+    assert.ok(assets.includes("RaioPDF-1.2.3-linux-x64.deb"));
+    assert.ok(assets.includes("ghostscript-10.07.1-linux-x64-source.tar.xz"));
+    assert.ok(assets.includes("SHA256SUMS-linux-x64.txt"));
+    assert.ok(assets.includes("RaioPDF-1.2.3-linux-x64-third-party-notices.txt"));
+    assert.equal(assets.includes("latest.json"), false);
+  });
+});
+
 describe("installer size baseline", () => {
   it("accepts packages inside the allowance and rejects unexplained growth", () => {
     withTempDir((root) => {

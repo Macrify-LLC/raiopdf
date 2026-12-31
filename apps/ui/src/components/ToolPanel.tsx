@@ -11,12 +11,13 @@ import type { OcrUiState } from "../App";
 import { describePendingEdit, excerpt, isTextMarkupTool, type PendingEdit } from "../lib/edits";
 import type { PdfMetadataSummary, SensitiveHit } from "../lib/legalTools";
 import { formatDefaultRange, parsePageRanges } from "../lib/pageRanges";
+import { runtimePlatform } from "../lib/runtimePlatform";
 import { readUiPreferences, writeUiPreferences } from "../lib/uiPreferences";
 import {
   EDIT_DIALOG_TOOLS,
   HELP_ONLY_TOOL_ENTRIES,
   LEGAL_TOOLS,
-  ORGANIZE_TOOLS,
+  organizeToolsForPlatform,
   TOOL_PANEL_ANNOTATE_TOOLS,
   TOOL_PANEL_EDIT_TOOLS,
   type EditDialogToolId,
@@ -451,7 +452,7 @@ export function ToolPanel({
           isOpen={openGroup === "organize"}
           onToggle={() => toggleGroup("organize")}
         >
-          {ORGANIZE_TOOLS.map((tool) => {
+          {organizeToolsForPlatform(runtimePlatform()).map((tool) => {
             const selected = activeOrganizeTool === tool.id;
 
             return (

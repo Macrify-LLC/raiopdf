@@ -68,7 +68,7 @@ const payloadDir =
     "shell",
     "src-tauri",
     "payload",
-    isWindows ? "windows-x64" : "macos-arm64",
+    isWindows ? "windows-x64" : process.platform === "linux" ? "linux-x64" : "macos-arm64",
   );
 
 // The connector we drive is the exact artifact that ships: the esbuild-bundled

@@ -236,6 +236,16 @@ jobs:
           node scripts/validate-package-boundary.mjs --platform linux-x64 --root "$payload"
           rm -rf "$dir"
 
+      # The entry point the saved AI client configurations use (docs/LINUX.md).
+      - name: Start the MCP connector through the AppImage
+        env:
+          APPIMAGE: ${{ steps.appimage.outputs.appimage }}
+        run: |
+          request='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}'
+          reply=$( (echo "$request"; sleep 10) | "$GITHUB_WORKSPACE/$APPIMAGE" --raiopdf-mcp)
+          echo "$reply"
+          grep -q '"serverInfo"' <<<"$reply"
+
       - name: Install the .deb
         env:
           DEB: ${{ steps.deb.outputs.deb }}

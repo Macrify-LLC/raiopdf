@@ -64,9 +64,17 @@ test -n "$icon" || { echo "no ${icon_name}.png in $deb" >&2; exit 1; }
 cp "$desktop" "$appdir/"
 cp "$icon" "$appdir/${icon_name}.png"
 ln -s "${icon_name}.png" "$appdir/.DirIcon"
+# --raiopdf-mcp starts the MCP connector instead of the app. AI clients reach it
+# through the launcher that apps/shell/src-tauri/src/appimage.rs writes; change
+# both together.
+test -x "$appdir/usr/bin/raiopdf-mcp" || { echo "no raiopdf-mcp in usr/bin" >&2; exit 1; }
 cat > "$appdir/AppRun" <<APPRUN
 #!/bin/sh
 HERE=\$(dirname "\$(readlink -f "\$0")")
+if [ "\${1:-}" = "--raiopdf-mcp" ]; then
+  shift
+  exec "\$HERE/usr/bin/raiopdf-mcp" "\$@"
+fi
 exec "\$HERE/usr/bin/${exec_name}" "\$@"
 APPRUN
 chmod +x "$appdir/AppRun"

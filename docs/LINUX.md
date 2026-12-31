@@ -32,6 +32,16 @@ chmod +x RaioPDF_<version>_amd64.AppImage && ./RaioPDF_<version>_amd64.AppImage
 The `.deb` puts the launcher in `/usr/bin` and the payload under
 `/usr/lib/RaioPDF/payload`. The AppImage carries the same tree inside the image.
 
+An AppImage has no fixed path for the MCP connector: it mounts itself somewhere new
+each time it starts and unmounts when RaioPDF closes. So in the AppImage, turning on
+"Open Raio to AI" writes a small launcher script to
+`~/.local/share/me.macrify.raiopdf/raiopdf-mcp`, and the setup snippets show that
+path. The script runs the AppImage with `--raiopdf-mcp`, which starts the connector
+instead of the app. Like the app, it needs FUSE to mount the image. RaioPDF rewrites
+the script on every start while the setting is on, so after you move the AppImage or
+switch to a newer one, open RaioPDF once and your existing AI client setup works
+again. With the `.deb`, the snippets show the installed `/usr/bin/raiopdf-mcp`.
+
 ## Build
 
 On an x86_64 Linux host with the Tauri prerequisites and a native toolchain

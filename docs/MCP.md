@@ -270,7 +270,9 @@ the top-right corner.
   and reopen the client so it re-reads the tool list.
 - **Claude Desktop shows the server as failed.** Check the `command` path first:
   the "Open Raio to AI" panel shows the resolved path for this install, and it
-  must point at an existing `raiopdf-mcp` binary.
+  must point at an existing `raiopdf-mcp` binary. With the Linux AppImage it is a
+  small launcher script instead; if you moved or replaced the AppImage, open RaioPDF
+  once so it can update the script (`docs/LINUX.md`).
 - **The ChatGPT desktop app or Codex hangs on its loading screen, or ignores the
   server.** A double-quoted Windows path in `config.toml` is invalid TOML — use
   the single-quoted form above. A server under any table other than
